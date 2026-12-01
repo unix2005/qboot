@@ -46,14 +46,16 @@ q_conn_t *q_ctx_tx(q_ctx_t *c, char *err, size_t errlen);
 
 /* ---------------- 结果集 → struct ---------------- */
 
-typedef enum {
+typedef enum 
+{
     Q_F_INT = 0,
     Q_F_INT64,
     Q_F_DOUBLE,
     Q_F_STR
 } q_field_type_t;
 
-typedef struct {
+typedef struct 
+{
     const char    *name;      /* 列名 */
     q_field_type_t type;
     size_t         offset;    /* struct 内偏移 */

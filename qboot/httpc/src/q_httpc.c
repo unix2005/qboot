@@ -13,23 +13,26 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define Q_HTTPC_MAX_BODY (16u * 1024u * 1024u)   /* 响应体上限 16MB */
+#define Q_HTTPC_MAX_BODY (16u * 1024u * 1024u) /* 响应体上限 16MB */
 
-struct q_httpc {
-    CURL       *h;
-    long        timeout_ms;
-    long        connect_timeout_ms;
-    char        errbuf[CURL_ERROR_SIZE];
+struct q_httpc
+{
+    CURL *h;
+    long timeout_ms;
+    long connect_timeout_ms;
+    char errbuf[CURL_ERROR_SIZE];
 };
 
-static pthread_mutex_t g_init_mu  = PTHREAD_MUTEX_INITIALIZER;
-static int             g_inited   = 0;
+static pthread_mutex_t g_init_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_inited = 0;
 
 int q_httpc_global_init(void)
 {
     pthread_mutex_lock(&g_init_mu);
-    if (!g_inited) {
-        if (curl_global_init(CURL_GLOBAL_DEFAULT) != 0) {
+    if (!g_inited)
+    {
+        if (curl_global_init(CURL_GLOBAL_DEFAULT) != 0)
+        {
             pthread_mutex_unlock(&g_init_mu);
             return Q_ERR;
         }
@@ -42,7 +45,8 @@ int q_httpc_global_init(void)
 void q_httpc_global_cleanup(void)
 {
     pthread_mutex_lock(&g_init_mu);
-    if (g_inited) {
+    if (g_inited)
+    {
         curl_global_cleanup();
         g_inited = 0;
     }
@@ -53,17 +57,20 @@ q_httpc_t *q_httpc_new(long timeout_ms, long connect_timeout_ms)
 {
     q_httpc_t *c;
 
-    if (!g_inited) q_httpc_global_init();
+    if (!g_inited)
+        q_httpc_global_init();
 
     c = calloc(1, sizeof(q_httpc_t));
-    if (c == NULL) return NULL;
+    if (c == NULL)
+        return NULL;
 
     c->h = curl_easy_init();
-    if (c->h == NULL) {
+    if (c->h == NULL)
+    {
         free(c);
         return NULL;
     }
-    c->timeout_ms         = timeout_ms > 0 ? timeout_ms : 3000;
+    c->timeout_ms = timeout_ms > 0 ? timeout_ms : 3000;
     c->connect_timeout_ms = connect_timeout_ms > 0 ? connect_timeout_ms : 500;
 
     /* 不收信号：多线程程序里 curl 触发 SIGPIPE 会要命 */
@@ -88,42 +95,51 @@ q_httpc_t *q_httpc_new(long timeout_ms, long connect_timeout_ms)
 
 void q_httpc_free(q_httpc_t *c)
 {
-    if (c == NULL) return;
-    if (c->h != NULL) curl_easy_cleanup(c->h);
+    if (c == NULL)
+        return;
+    if (c->h != NULL)
+        curl_easy_cleanup(c->h);
     free(c);
 }
 
 /* ---------------- 响应体收集 ---------------- */
 
-typedef struct {
-    char  *data;
+typedef struct
+{
+    char *data;
     size_t len;
     size_t cap;
-    int    oom;
+    int oom;
 } sink_t;
 
 static size_t sink_write(char *ptr, size_t size, size_t nmemb, void *ud)
 {
-    sink_t   *s = ud;
-    size_t    n = size * nmemb;
+    sink_t *s = ud;
+    size_t n = size * nmemb;
 
-    if (n == 0) return 0;
-    if (s->oom) return 0;
+    if (n == 0)
+        return 0;
+    if (s->oom)
+        return 0;
 
-    if (s->len + n + 1 > s->cap) {
+    if (s->len + n + 1 > s->cap)
+    {
         size_t want = (s->len + n + 1) * 2;
-        if (want > Q_HTTPC_MAX_BODY) want = Q_HTTPC_MAX_BODY;
-        if (s->len + n + 1 > want) {
+        if (want > Q_HTTPC_MAX_BODY)
+            want = Q_HTTPC_MAX_BODY;
+        if (s->len + n + 1 > want)
+        {
             s->oom = 1;
             return 0;
         }
         char *p = realloc(s->data, want);
-        if (p == NULL) {
+        if (p == NULL)
+        {
             s->oom = 1;
             return 0;
         }
         s->data = p;
-        s->cap  = want;
+        s->cap = want;
     }
     memcpy(s->data + s->len, ptr, n);
     s->len += n;
@@ -137,7 +153,8 @@ static void sink_init(sink_t *s)
     s->len = 0;
     s->oom = 0;
     s->data = malloc(s->cap);
-    if (s->data == NULL) {
+    if (s->data == NULL)
+    {
         s->cap = 0;
         s->oom = 1;
     }
@@ -147,17 +164,16 @@ static void sink_free(sink_t *s) { free(s->data); }
 
 /* ---------------- 请求 ---------------- */
 
-int q_httpc_do(q_httpc_t *c, const char *method, const char *url,
-               const char *body, size_t body_len,
-               const char *const *headers, int nheaders,
-               q_httpc_resp_t *out)
+int q_httpc_do(q_httpc_t *c, const char *method, const char *url, const char *body, size_t body_len,
+               const char *const *headers, int nheaders, q_httpc_resp_t *out)
 {
     struct curl_slist *hl = NULL;
-    sink_t             sink;
-    CURLcode           rc;
-    long               status = 0;
+    sink_t sink;
+    CURLcode rc;
+    long status = 0;
 
-    if (c == NULL || method == NULL || url == NULL || out == NULL) return Q_ERR_INVAL;
+    if (c == NULL || method == NULL || url == NULL || out == NULL)
+        return Q_ERR_INVAL;
 
     memset(out, 0, sizeof(*out));
     c->errbuf[0] = '\0';
@@ -179,40 +195,47 @@ int q_httpc_do(q_httpc_t *c, const char *method, const char *url,
     curl_easy_setopt(c->h, CURLOPT_URL, url);
     curl_easy_setopt(c->h, CURLOPT_CUSTOMREQUEST, method);
 
-    if (body != NULL && body_len > 0) {
+    if (body != NULL && body_len > 0)
+    {
         curl_easy_setopt(c->h, CURLOPT_POSTFIELDS, body);
         curl_easy_setopt(c->h, CURLOPT_POSTFIELDSIZE, (long)body_len);
-    } else {
+    }
+    else
+    {
         /* 不带 body 的请求把 Content-Length 置 0，否则某些服务端一直等 */
         curl_easy_setopt(c->h, CURLOPT_POSTFIELDS, "");
         curl_easy_setopt(c->h, CURLOPT_POSTFIELDSIZE, 0L);
     }
 
-    for (int i = 0; i < nheaders; i++) {
-        if (headers != NULL && headers[i] != NULL) {
+    for (int i = 0; i < nheaders; i++)
+    {
+        if (headers != NULL && headers[i] != NULL)
+        {
             hl = curl_slist_append(hl, headers[i]);
         }
     }
-    if (hl != NULL) curl_easy_setopt(c->h, CURLOPT_HTTPHEADER, hl);
+    if (hl != NULL)
+        curl_easy_setopt(c->h, CURLOPT_HTTPHEADER, hl);
 
     rc = curl_easy_perform(c->h);
-    if (hl != NULL) curl_slist_free_all(hl);
+    if (hl != NULL)
+        curl_slist_free_all(hl);
 
-    if (rc != CURLE_OK) {
-        snprintf(out->err, sizeof(out->err), "%s",
-                 c->errbuf[0] ? c->errbuf : curl_easy_strerror(rc));
+    if (rc != CURLE_OK)
+    {
+        snprintf(out->err, sizeof(out->err), "%s", c->errbuf[0] ? c->errbuf : curl_easy_strerror(rc));
         sink_free(&sink);
         return Q_ERR_IO;
     }
 
     curl_easy_getinfo(c->h, CURLINFO_RESPONSE_CODE, &status);
-    out->status   = status;
-    out->body     = sink.data;
+    out->status = status;
+    out->body = sink.data;
     out->body_len = sink.len;
 
-    if (sink.oom) {
-        snprintf(out->err, sizeof(out->err), "response too large (>%u bytes)",
-                 Q_HTTPC_MAX_BODY);
+    if (sink.oom)
+    {
+        snprintf(out->err, sizeof(out->err), "response too large (>%u bytes)", Q_HTTPC_MAX_BODY);
         return Q_ERR_NOMEM;
     }
     /* body 所有权移交给 out，别在这里 free */
@@ -221,16 +244,14 @@ int q_httpc_do(q_httpc_t *c, const char *method, const char *url,
 
 void q_httpc_resp_free(q_httpc_resp_t *r)
 {
-    if (r == NULL) return;
+    if (r == NULL)
+        return;
     free(r->body);
     r->body = NULL;
     r->body_len = 0;
 }
 
-static const char *k_json[] = {
-    "Content-Type: application/json",
-    "Accept: application/json"
-};
+static const char *k_json[] = {"Content-Type: application/json", "Accept: application/json"};
 
 int q_httpc_get(q_httpc_t *c, const char *url, q_httpc_resp_t *out)
 {

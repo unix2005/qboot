@@ -6,9 +6,10 @@
 
 /* ---------------- AST ---------------- */
 
-typedef enum {
+typedef enum
+{
     QN_TEXT = 0,
-    QN_GROUP,       /* 纯容器：<select> 根节点 / <sql> 片段 */
+    QN_GROUP, /* 纯容器：<select> 根节点 / <sql> 片段 */
     QN_IF,
     QN_CHOOSE,
     QN_WHEN,
@@ -19,31 +20,33 @@ typedef enum {
     QN_INCLUDE
 } q_node_kind_t;
 
-typedef struct q_node {
-    q_node_kind_t   kind;
-    char           *text;        /* QN_TEXT：SQL 片段 */
-    char           *test;        /* QN_IF / QN_WHEN：表达式 */
-    char           *collection;  /* QN_FOREACH */
-    char           *item;
-    char           *open;
-    char           *close;
-    char           *separator;
-    char           *refid;       /* QN_INCLUDE */
+typedef struct q_node
+{
+    q_node_kind_t kind;
+    char *text;       /* QN_TEXT：SQL 片段 */
+    char *test;       /* QN_IF / QN_WHEN：表达式 */
+    char *collection; /* QN_FOREACH */
+    char *item;
+    char *open;
+    char *close;
+    char *separator;
+    char *refid; /* QN_INCLUDE */
     struct q_node **kids;
-    int             nkids;
+    int nkids;
 } q_node_t;
 
-typedef struct {
-    char      id[160];
-    int       is_select;
-    int       use_keys;
-    char      key_property[64];
+typedef struct
+{
+    char id[160];
+    int is_select;
+    int use_keys;
+    char key_property[64];
     q_node_t *root;
 } q_stmt_def_t;
 
 q_node_t *q_node_new(q_node_kind_t kind);
-q_node_t *q_node_clone(const q_node_t *n);       /* <include> 展开时用，避免共享节点 */
-void      q_node_free(q_node_t *n);
+q_node_t *q_node_clone(const q_node_t *n); /* <include> 展开时用，避免共享节点 */
+void q_node_free(q_node_t *n);
 
 /* ---------------- loader.c ---------------- */
 
