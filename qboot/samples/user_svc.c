@@ -243,6 +243,12 @@ int main(int argc, char **argv)
 #ifdef Q_HAVE_MYSQL
     q_db_register_mysql();
 #endif
+#ifdef Q_HAVE_ORACLE
+    q_db_register_oracle();
+#endif
+#ifdef Q_HAVE_DAMENG
+    q_db_register_dameng();
+#endif
 
     g_app.pool = q_dbp_new(dburl, npool, idle, io_threads);
     if (g_app.pool == NULL) {

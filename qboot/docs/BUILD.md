@@ -20,6 +20,8 @@ sudo ./scripts/install_deps_ubuntu.sh     # Ubuntu 装依赖（只做一次）
 | libxml2 | libq_mapper（XML） | `apt install libxml2-dev` | 系统自带（SDK） |
 | jansson | libq_mapper / JSON | `apt install libjansson-dev` | `brew install jansson` |
 | MariaDB Connector/C | libq_db_mysql | `apt install libmariadb-dev` | `brew install mariadb-connector-c` |
+| DM DPI (`libdmdpi`) | libq_db_dameng | 设置 `DM_HOME` 指向达梦客户端安装目录 | 同左 |
+| ODPI-C + Oracle Instant Client | libq_db_oracle | 安装 ODPI-C 后设置 `ODPI_ROOT`，并配置 Instant Client 动态库路径 | 同左，或用 `ODPI_ROOT` 指向 brew/自定义安装 |
 
 可选：
 
@@ -82,6 +84,8 @@ build/lib/libq_conf.a        build/lib/libq_conf.so
 build/lib/libq_db.a          build/lib/libq_db.so
 build/lib/libq_db_mock.a     build/lib/libq_db_mock.so
 build/lib/libq_db_mysql.a    build/lib/libq_db_mysql.so   （有 connector-c 才有）
+build/lib/libq_db_oracle.a   build/lib/libq_db_oracle.so  （有 ODPI-C 才有）
+build/lib/libq_db_dameng.a   build/lib/libq_db_dameng.so  （有 DM DPI 才有）
 build/lib/libq_mapper.a      build/lib/libq_mapper.so
 build/lib/libq_httpc.a       build/lib/libq_httpc.so
 build/lib/libq_http.a        build/lib/libq_http.so
@@ -114,6 +118,22 @@ build/bin/test_core test_log test_conf test_mapper test_reg
 echo /opt/qboot/lib | sudo tee /etc/ld.so.conf.d/qboot.conf && sudo ldconfig
 # 或临时：
 export LD_LIBRARY_PATH=/opt/qboot/lib
+```
+
+使用 Oracle 驱动时，运行期还必须让动态链接器找到 Oracle Instant Client：
+
+```bash
+export LD_LIBRARY_PATH=/opt/oracle/instantclient_21_13:$LD_LIBRARY_PATH
+# 或写入 /etc/ld.so.conf.d/oracle-instantclient.conf 后执行 sudo ldconfig
+```
+
+ODPI-C 本身通过 `ODPI_ROOT` 在配置期发现；也可把头/库放到 `/usr/local` 等标准路径。
+
+达梦驱动通过 `DM_HOME` 在配置期发现 `$DM_HOME/include/DPI.h` 与
+`$DM_HOME/bin/libdmdpi.so`，运行期同样需要把这些动态库加入库路径：
+
+```bash
+export LD_LIBRARY_PATH="$DM_HOME/bin:$LD_LIBRARY_PATH"
 ```
 
 ## 4. 在自己的服务里用 qboot
@@ -164,9 +184,9 @@ cmake -S . -B build -Dqboot_DIR=/usr/local/lib/cmake/qboot
 ```bash
 cc -o my_svc my_svc.c -I/usr/local/include \
    -L/usr/local/lib \
-   -lq_http -lq_mapper -lq_reg -lq_httpc -lq_db_mysql -lq_db_mock -lq_db \
+   -lq_http -lq_mapper -lq_reg -lq_httpc -lq_db_mysql -lq_db_mock -lq_db_oracle -lq_db_dameng -lq_db \
    -lq_conf -lq_log -lq_core \
-   -levent -levent_pthreads -lcurl -lxml2 -ljansson -lmariadb -lpthread
+   -levent -levent_pthreads -lcurl -lxml2 -ljansson -lmariadb -lodpi -ldmdpi -lpthread
 ```
 
 顺序是**依赖者在前、被依赖者在后**，GNU ld 对静态库顺序敏感，别乱排。

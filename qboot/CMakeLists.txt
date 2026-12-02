@@ -144,7 +144,7 @@ endif()
 # ---------------- 动态库统一派生 ----------------
 
 set(QBOOT_ALL_LIBS
-    q_core q_log q_conf q_db q_db_mysql q_db_mock
+    q_core q_log q_conf q_db q_db_mysql q_db_mock q_db_oracle q_db_dameng
     q_mapper q_httpc q_reg q_http)
 
 if(Q_BUILD_SHARED)
@@ -201,7 +201,7 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/sql/
 
 # 只列真正构建出来的库，顺序是"依赖者在前、被依赖者在后"
 set(QBOOT_PC_LIBS "")
-foreach(n q_http q_mapper q_reg q_httpc q_db_mysql q_db_mock q_db q_conf q_log q_core)
+foreach(n q_http q_mapper q_reg q_httpc q_db_mysql q_db_mock q_db_oracle q_db_dameng q_db q_conf q_log q_core)
     if(TARGET ${n})
         string(APPEND QBOOT_PC_LIBS " -l${n}")
     endif()
@@ -217,7 +217,7 @@ set(_qboot_std_dirs "/usr/lib" "/usr/lib64" "/lib" "/lib64" "/usr/local/lib"
 set(_qboot_sys_files "")
 set(_qboot_sys_flags "")
 set(_qboot_sys_ldirs "")
-foreach(v LIBEVENT_LIB LIBEVENT_PTHREADS_LIB CURL_LIB LIBXML2_LIB JANSSON_LIB MARIA_LIB)
+foreach(v LIBEVENT_LIB LIBEVENT_PTHREADS_LIB CURL_LIB LIBXML2_LIB JANSSON_LIB MARIA_LIB ODPI_LIB DMDPI_LIB)
     if(${v})
         list(APPEND _qboot_sys_files "${${v}}")
         get_filename_component(_n "${${v}}" NAME_WE)

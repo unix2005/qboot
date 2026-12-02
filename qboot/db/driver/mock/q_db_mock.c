@@ -321,7 +321,8 @@ static const q_db_ops_t mock_ops = {
     .stmt_exec   = mc_stmt_exec,
     .res_cols    = mc_res_cols,
     .res_row     = mc_res_row,
-    .res_free    = mc_res_free
+    .res_free    = mc_res_free,
+    .tx_begin    = NULL
 };
 
 static void mock_paginate(char *buf, size_t cap, long long offset, long long limit)

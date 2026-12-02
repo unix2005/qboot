@@ -22,6 +22,8 @@ set(_qboot_deps
     "q_db q_core q_log"
     "q_db_mock q_db"
     "q_db_mysql q_db"
+    "q_db_oracle q_db"
+    "q_db_dameng q_db"
     "q_httpc q_core"
     "q_mapper q_db q_log q_core"
     "q_reg q_httpc q_core q_log"

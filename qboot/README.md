@@ -38,6 +38,8 @@ sudo cmake --install build
 | libxml2 / jansson | libq_mapper |
 | libcurl | libq_httpc、libq_reg |
 | MariaDB Connector/C | libq_db_mysql |
+| DM DPI (`libdmdpi`) | libq_db_dameng |
+| ODPI-C / Oracle Instant Client | libq_db_oracle |
 
 ## 跑测试
 
@@ -45,6 +47,11 @@ sudo cmake --install build
 ./scripts/test_all.sh                          # 一次跑完：core 44 / conf 12 / log 4 / mapper 49 / reg 28
 ./scripts/test_all.sh --asan                   # ASan 版本
 ./scripts/test_all.sh --verbose --filter mapper
+
+QBOOT_ORACLE_DSN='oracle://user:pass@host:1521/SERVICE' \
+  ./scripts/smoke_oracle.sh   # 可选真库冒烟，默认不纳入 test_all.sh
+QBOOT_DAMENG_DSN='dameng://SYSDBA:password@host:5236/DBNAME' \
+  ./scripts/smoke_dameng.sh   # 达梦真库冒烟，同样默认不纳入 test_all.sh
 ```
 
 单独跑也行：
@@ -96,6 +103,8 @@ curl -XDELETE http://127.0.0.1:8081/user/5
 | libq_httpc | httpc/ | 出站 HTTP：libcurl 薄封装，每线程一个 handle |
 | libq_db | db/ | 统一 DB 抽象（ops vtable + dialect）+ 连接池 + 事务 |
 | libq_db_mysql | db/driver/mysql/ | MariaDB Connector/C 驱动 |
+| libq_db_oracle | db/driver/oracle/ | ODPI-C 驱动，`oracle://` DSN |
+| libq_db_dameng | db/driver/dameng/ | DM DPI 驱动，`dameng://` DSN |
 | libq_db_mock | db/driver/mock/ | 内存假驱动，无库环境的自测/演示底座 |
 | libq_mapper | mapper/ | XML 外置 SQL + 动态标签 + 结果映射 |
 | libq_reg | registry/ | Consul 注册 / TTL 心跳 / 发现 / 轮询 / 服务间调用 |
@@ -108,6 +117,12 @@ q_log_init("logs", "my-svc", Q_LOG_INFO);
 q_db_register_mock();
 #ifdef Q_HAVE_MYSQL
 q_db_register_mysql();
+#endif
+#ifdef Q_HAVE_ORACLE
+q_db_register_oracle();
+#endif
+#ifdef Q_HAVE_DAMENG
+q_db_register_dameng();
 #endif
 q_dbp_t   *pool   = q_dbp_new("mysql://u:p@127.0.0.1:3306/db", 8, 60, 4);
 q_mapper_t *mapper = q_mapper_load("mapper");

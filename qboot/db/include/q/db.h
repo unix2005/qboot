@@ -87,6 +87,9 @@ typedef struct q_db_ops {
     int  (*res_cols)(void *res, const char ***names, int *ncols);
     int  (*res_row)(void *res, q_value_t *vals, int ncols, char *err, size_t errlen);
     void (*res_free)(void *res);
+
+    /* 可选：驱动自定义事务开始语义；为 NULL 时通用层回退到 START TRANSACTION */
+    int  (*tx_begin)(void *h, char *err, size_t errlen);
 } q_db_ops_t;
 
 typedef struct q_dialect {
@@ -106,6 +109,8 @@ int                q_db_register(const q_db_driver_t *drv);
 const q_db_driver_t *q_db_find(const char *name);
 
 int q_db_register_mysql(void);        /* 各驱动自带的注册入口 */
+int q_db_register_oracle(void);
+int q_db_register_dameng(void);
 
 /* ---------------- 连接 / 结果 / 语句 ---------------- */
 

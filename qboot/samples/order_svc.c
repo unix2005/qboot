@@ -286,6 +286,12 @@ int main(int argc, char **argv)
 #ifdef Q_HAVE_MYSQL
     q_db_register_mysql();
 #endif
+#ifdef Q_HAVE_ORACLE
+    q_db_register_oracle();
+#endif
+#ifdef Q_HAVE_DAMENG
+    q_db_register_dameng();
+#endif
 
     const char *dburl = q_conf_get(cf, "db", "url", "mock://u:p@127.0.0.1:0/demo");
     g_app.pool = q_dbp_new(dburl,

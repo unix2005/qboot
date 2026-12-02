@@ -24,11 +24,13 @@ cmake --build build -j8
 [100%] Built target test_reg
 ```
 
-`build/lib/` 下 **10 个 `.a` + 10 组 `.dylib`**（`libq_x.dylib -> libq_x.0.dylib -> libq_x.0.3.0.dylib`）：
+`build/lib/` 下 **10 个 `.a` + 10 组 `.dylib`**（`libq_x.dylib -> libq_x.0.dylib -> libq_x.0.3.0.dylib`）；ODPI-C 可用时多出 `libq_db_oracle`，DM DPI 可用时多出 `libq_db_dameng`，最多 12 个：
 
 ```
 libq_conf  libq_core  libq_db  libq_db_mock  libq_db_mysql
 libq_http  libq_httpc  libq_log  libq_mapper  libq_reg
+libq_db_oracle   # 有 ODPI-C 才有
+libq_db_dameng   # 有 DM DPI 才有
 ```
 
 ### A.2 单元测试
@@ -60,6 +62,10 @@ bash scripts/test_all.sh
 [   OK  ] GET /health
 [   OK  ] 全部通过
 ```
+
+ODPI-C 可用时还会构建 `test_db_oracle`，验证占位符改写、分页方言与驱动注册
+（15 项断言）；DM DPI 可用时构建 `test_db_dameng`，验证占位符计数、分页与注册。
+真库验证分别用 `scripts/smoke_oracle.sh` / `scripts/smoke_dameng.sh`，默认不纳入 `test_all.sh`。
 
 ASan 版本同样全过（14s）：
 

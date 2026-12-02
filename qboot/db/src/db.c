@@ -663,10 +663,19 @@ int q_tx_begin(q_conn_t *c)
 {
     uint64_t a = 0, i = 0;
     char err[Q_ERRBUF];
+    int  rc;
 
     if (c == NULL) return Q_ERR_INVAL;
-    if (c->ops->exec(c->handle, "START TRANSACTION", 17, NULL, &a, &i, err, sizeof(err)) != Q_OK) {
-        q_error("tx begin failed: %s", err);
+    err[0] = '\0';
+
+    if (c->ops->tx_begin != NULL) {
+        rc = c->ops->tx_begin(c->handle, err, sizeof(err));
+    } else {
+        rc = c->ops->exec(c->handle, "START TRANSACTION", 17, NULL, &a, &i,
+                          err, sizeof(err));
+    }
+    if (rc != Q_OK) {
+        q_error("tx begin failed: %s", err[0] ? err : "unknown error");
         return Q_ERR;
     }
     c->in_tx = 1;

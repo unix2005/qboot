@@ -155,9 +155,9 @@ qboot/
 ├── http/                   # → libq_http
 ├── db/
 │   ├── include/q/db.h      # 抽象接口（稳定，不随驱动变动）
-│   ├── driver/mysql/       # → libq_db_mysql（本期）
-│   ├── driver/oracle/      # 后期
-│   └── driver/dameng/      # 后期
+│   ├── driver/mysql/       # → libq_db_mysql
+│   ├── driver/oracle/      # → libq_db_oracle（ODPI-C）
+│   └── driver/dameng/      # → libq_db_dameng（DM DPI）
 ├── mapper/                 # → libq_mapper
 ├── registry/               # → libq_registry（consul / nacos 适配器）
 ├── boot/                   # → libq_boot
@@ -312,6 +312,23 @@ typedef struct q_db_driver {
 | 类型映射 | MYSQL_TYPE_* | NUMBER/VARCHAR2/CLOB | 类 Oracle |
 
 抽象层统一为 `?` 位置占位符，由驱动改写为各自风格。mapper 里写分页时建议提供 `<page>` 标签由方言展开，避免为不同库写多份 SQL。
+
+Oracle 驱动落地决策：
+
+- 进程级懒初始化单个 `dpiContext`，连接/语句/结果集分别持有 `dpiConn` / `dpiStmt` / `dpiVar`，不跨线程共享 `dpiStmt`。
+- `?` 在 prepare/exec 前线性扫描改写为 `:1`、`:2`，跳过字符串、双引号标识符与注释；混用 `?` 和 `:name`/`:n` 直接报错。
+- 事务开始通过 `q_db_ops_t.tx_begin` 回调适配，Oracle 为空实现（隐式事务）；COMMIT/ROLLBACK 仍走通用层。
+- 分页生成 `OFFSET n ROWS FETCH NEXT m ROWS ONLY`；不伪造 MySQL 风格 `insert_id`，序列主键由 SQL 显式指定。
+- NUMBER/VARCHAR2/CLOB/RAW 等按 `q_value_t` 现有五种类型映射，结果串的生命周期与 MySQL 驱动一致（下一行或释放后失效）。
+
+达梦驱动落地决策：
+
+- 每个 `dm_conn_t` 持有独立环境句柄与连接句柄，避免跨线程共享 DPI 句柄。
+- DM DPI 原生使用 `?` 占位符，驱动只计数不改写；字符串/注释中的 `?` 由扫描器跳过。
+- 连接建立后通过 `dpi_set_con_attr(DSQL_ATTR_AUTOCOMMIT, DSQL_AUTOCOMMIT_OFF)` 关闭自动提交，`tx_begin` 为空实现。
+- 结果集通过 `dpi_desc_column` 获取列名/类型/宽度，再按类型绑定 `dpi_bind_col`，逐行 `dpi_fetch` 映射为 `q_value_t`。
+- 分页沿用 `LIMIT offset,count`；`insert_id` 为 0，自增/序列主键由 SQL 显式处理。
+- 结果缓冲上限为 32KB，超长 CLOB/BLOB 需后续扩展分块读取。
 
 **连接池（适配多线程）**
 

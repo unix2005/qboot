@@ -18,3 +18,15 @@ if(TARGET q_mapper)
     target_compile_definitions(test_mapper PRIVATE
         Q_DEFAULT_XML="${CMAKE_CURRENT_SOURCE_DIR}/mapper/User.xml")
 endif()
+
+if(TARGET q_db_oracle)
+    add_executable(test_db_oracle test_db_oracle.c)
+    target_include_directories(test_db_oracle PRIVATE ${CMAKE_SOURCE_DIR}/db/driver/oracle)
+    target_link_libraries(test_db_oracle PRIVATE q_db_oracle q_db q_log q_core)
+endif()
+
+if(TARGET q_db_dameng)
+    add_executable(test_db_dameng test_db_dameng.c)
+    target_include_directories(test_db_dameng PRIVATE ${CMAKE_SOURCE_DIR}/db/driver/dameng)
+    target_link_libraries(test_db_dameng PRIVATE q_db_dameng q_db q_log q_core)
+endif()

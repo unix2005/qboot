@@ -148,6 +148,12 @@ q_db_register_mock();          /* 内存假驱动，无库环境必开 */
 #ifdef Q_HAVE_MYSQL
 q_db_register_mysql();
 #endif
+#ifdef Q_HAVE_ORACLE
+q_db_register_oracle();
+#endif
+#ifdef Q_HAVE_DAMENG
+q_db_register_dameng();
+#endif
 
 q_dbp_t *pool = q_dbp_new("mysql://root:123456@127.0.0.1:3306/demo",
                           8,      /* max_open */
@@ -158,8 +164,12 @@ q_dbp_t *pool = q_dbp_new("mysql://root:123456@127.0.0.1:3306/demo",
 URL 也支持 `mock://u:p@127.0.0.1:0/demo`——**换成 mock 不用改任何业务代码**，
 这是本机没有数据库时做自测和演示的关键。
 
-> 注意 `Q_HAVE_MYSQL` 是可选的：没装 MariaDB Connector/C 的机器上不要定义它，
-> 也不要链接 `libq_db_mysql`。`samples/CMakeLists.txt` 里用 `if(TARGET q_db_mysql)`
+Oracle DSN 形如 `oracle://user:pass@host:1521/SERVICE_NAME`。若 `SERVICE_NAME`
+以 `(` 开头，则整段作为 Oracle connect descriptor 直接传给 ODPI-C；
+用户和密码都为空时使用外部认证。
+
+> 注意 `Q_HAVE_MYSQL` / `Q_HAVE_ORACLE` / `Q_HAVE_DAMENG` 是可选的：没装对应客户端开发包的机器上
+> 不要定义，也不要链接对应驱动库。`samples/CMakeLists.txt` 用 `if(TARGET ...)`
 > 自动处理。
 
 ### 5.2 直接用 SQL
@@ -174,7 +184,23 @@ q_dbp_put(c);                    /* 借了必须还 */
 ```
 
 事务用 `q_dbp_tx()` 拿线程独占连接（首次自动 BEGIN），
-`q_tx_commit` / `q_tx_rollback` 后自动归还。
+`q_tx_commit` / `q_tx_rollback` 后自动归还。Oracle 驱动用 `tx_begin` 回调替代
+MySQL 的 `START TRANSACTION`：连接创建后即处于隐式事务，提交/回滚仍走标准 SQL。
+
+Oracle 方言约定：
+
+- SQL 中继续写 `?`，驱动在 prepare/exec 时改写为 `:1`、`:2`；字符串字面量、
+  双引号标识符和注释中的 `?` 不会被改写。不要混用 `?` 与 `:name`/`:n`。
+- 分页用 Oracle 12c+ 的 `OFFSET n ROWS FETCH NEXT m ROWS ONLY`。
+- `insert_id` 始终为 0；主键请显式使用序列（`seq.NEXTVAL`）或 `RETURNING`。
+- NUMBER 按精度映射为整数或双精度；DATE/TIMESTAMP/CLOB 按字符串返回，
+  RAW/BLOB 按二进制返回。
+
+达梦 DSN 形如 `dameng://SYSDBA:password@host:5236/DBNAME`：
+`name` 字段作为登录后的当前 schema；SQL 继续使用 `?` 占位符，无需改写。
+分页使用 `LIMIT offset,count`。连接建立时关闭自动提交，事务开始时无需额外 SQL，
+`COMMIT` / `ROLLBACK` 仍走通用层。结果列超过 32KB 时按 DPI 绑定缓冲上限截断，
+超大字段请改用显式分块读取。
 
 ## 6. XML Mapper（SQL 外置）
 

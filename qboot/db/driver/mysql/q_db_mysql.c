@@ -462,17 +462,18 @@ static void mysql_paginate(char *buf, size_t cap, long long offset, long long li
 }
 
 static const q_db_ops_t mysql_ops = {
-    my_connect,
-    my_close,
-    my_ping,
-    my_exec,
-    my_prepare,
-    my_stmt_close,
-    my_stmt_bind,
-    my_stmt_exec,
-    my_res_cols,
-    my_res_row,
-    my_res_free
+    .connect    = my_connect,
+    .close      = my_close,
+    .ping       = my_ping,
+    .exec       = my_exec,
+    .prepare    = my_prepare,
+    .stmt_close = my_stmt_close,
+    .stmt_bind  = my_stmt_bind,
+    .stmt_exec  = my_stmt_exec,
+    .res_cols   = my_res_cols,
+    .res_row    = my_res_row,
+    .res_free   = my_res_free,
+    .tx_begin   = NULL
 };
 
 static const q_dialect_t mysql_dialect = {
