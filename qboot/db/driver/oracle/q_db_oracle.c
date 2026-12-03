@@ -5,8 +5,8 @@
  * 结果集保持流式 fetch，绑定参数按 q_value_t 类型分别建立 dpiVar。
  */
 
-#include <q/db.h>
-#include <q/core/types.h>
+#include <q_db.h>
+#include <q_core_types.h>
 
 #include <dpi.h>
 
@@ -287,10 +287,21 @@ typedef struct {
     dpiVar       **defs;
     char         **names;
     unsigned char *binary;
+    char         **lobbufs;
     int            ncols;
     int            owns_stmt;
     uint64_t       affected;
 } ora_res_t;
+
+static const char *ora_charset(const char *cs)
+{
+    if (cs == NULL || cs[0] == '\0') return "UTF-8";
+    if (strcmp(cs, "utf8mb4") == 0 || strcmp(cs, "UTF8MB4") == 0 ||
+        strcmp(cs, "utf8") == 0 || strcmp(cs, "UTF8") == 0) {
+        return "UTF-8";
+    }
+    return cs;
+}
 
 /* ---------------- 连接 ---------------- */
 
@@ -317,8 +328,8 @@ static int ora_connect(void **out, const q_dsn_t *dsn, char *err, size_t errlen)
         return Q_ERR;
     }
 
-    common.encoding    = dsn->charset[0] ? dsn->charset : "UTF-8";
-    common.nencoding   = dsn->charset[0] ? dsn->charset : "UTF-8";
+    common.encoding    = ora_charset(dsn->charset);
+    common.nencoding   = ora_charset(dsn->charset);
     common.driverName  = "qboot";
     common.driverNameLength = (uint32_t)strlen(common.driverName);
     if (!dsn->user[0] && !dsn->pass[0]) params.externalAuth = 1;
@@ -403,8 +414,9 @@ static int ora_define_columns(ora_res_t *r, char *err, size_t errlen)
 {
     r->names  = calloc((size_t)(r->ncols > 0 ? r->ncols : 1), sizeof(char *));
     r->defs   = calloc((size_t)(r->ncols > 0 ? r->ncols : 1), sizeof(dpiVar *));
-    r->binary = calloc((size_t)(r->ncols > 0 ? r->ncols : 1), sizeof(unsigned char));
-    if (r->names == NULL || r->defs == NULL || r->binary == NULL) {
+    r->binary  = calloc((size_t)(r->ncols > 0 ? r->ncols : 1), sizeof(unsigned char));
+    r->lobbufs = calloc((size_t)(r->ncols > 0 ? r->ncols : 1), sizeof(char *));
+    if (r->names == NULL || r->defs == NULL || r->binary == NULL || r->lobbufs == NULL) {
         ora_set_err(err, errlen, "out of memory");
         return Q_ERR_NOMEM;
     }
@@ -452,15 +464,24 @@ static int ora_define_columns(ora_res_t *r, char *err, size_t errlen)
             break;
         case DPI_ORACLE_TYPE_RAW:
         case DPI_ORACLE_TYPE_LONG_RAW:
-        case DPI_ORACLE_TYPE_BLOB:
-        case DPI_ORACLE_TYPE_BFILE:
             oracle_type  = DPI_ORACLE_TYPE_LONG_RAW;
             native_type  = DPI_NATIVE_TYPE_BYTES;
             r->binary[i] = 1;
             size = ora_col_size(&qi, 64);
             break;
+        case DPI_ORACLE_TYPE_BLOB:
+        case DPI_ORACLE_TYPE_BFILE:
+            oracle_type  = qi.typeInfo.oracleTypeNum;
+            native_type  = DPI_NATIVE_TYPE_LOB;
+            r->binary[i] = 1;
+            size_is_bytes = 0;
+            break;
         case DPI_ORACLE_TYPE_CLOB:
         case DPI_ORACLE_TYPE_NCLOB:
+            oracle_type  = qi.typeInfo.oracleTypeNum;
+            native_type  = DPI_NATIVE_TYPE_LOB;
+            size_is_bytes = 0;
+            break;
         case DPI_ORACLE_TYPE_LONG_VARCHAR:
         case DPI_ORACLE_TYPE_LONG_NVARCHAR:
         case DPI_ORACLE_TYPE_XMLTYPE:
@@ -502,6 +523,10 @@ static void ora_res_free(void *res)
         for (int i = 0; i < r->ncols; i++) free(r->names[i]);
         free(r->names);
     }
+    if (r->lobbufs != NULL) {
+        for (int i = 0; i < r->ncols; i++) free(r->lobbufs[i]);
+        free(r->lobbufs);
+    }
     free(r->binary);
     free(r);
 }
@@ -515,6 +540,55 @@ static int ora_res_cols(void *res, const char ***names, int *ncols)
     return Q_OK;
 }
 
+static int ora_read_lob(ora_res_t *r, int col, dpiLob *lob,
+                        char **out, uint32_t *outlen, char *err, size_t errlen)
+{
+    uint64_t size = 0, pos = 0, bytes = 0, amt = 0, got = 0, cap = 0;
+    int      binary = r->binary[col] != 0;
+    char    *buf = NULL;
+
+    if (lob == NULL) {
+        ora_set_err(err, errlen, "null LOB locator");
+        return Q_ERR;
+    }
+    if (dpiLob_getSize(lob, &size) < 0) {
+        ora_copy_dpi_err(err, errlen, r->ctx, NULL);
+        return Q_ERR;
+    }
+
+    /* 字符 LOB 的 size 是字符数，UTF-8 最多 4 字节/字符。 */
+    cap = binary ? size + 1 : size * 4 + 1;
+    if (cap > UINT32_MAX) {
+        ora_set_err(err, errlen, "LOB too large");
+        return Q_ERR;
+    }
+
+    buf = malloc((size_t)cap);
+    if (buf == NULL) {
+        ora_set_err(err, errlen, "out of memory");
+        return Q_ERR_NOMEM;
+    }
+    r->lobbufs[col] = buf;
+
+    while (pos < size) {
+        amt = size - pos;
+        if (amt > 32767) amt = 32767;
+        got = cap - bytes;
+        if (dpiLob_readBytes(lob, pos + 1, amt,
+                             buf + (size_t)bytes, &got) < 0) {
+            ora_copy_dpi_err(err, errlen, r->ctx, NULL);
+            return Q_ERR;
+        }
+        if (got == 0 || got > cap - bytes) break;
+        bytes += got;
+        pos += binary ? got : amt;
+    }
+    buf[bytes] = '\0';
+    *out = buf;
+    *outlen = (uint32_t)bytes;
+    return Q_OK;
+}
+
 static int ora_res_row(void *res, q_value_t *vals, int ncols, char *err, size_t errlen)
 {
     ora_res_t *r = res;
@@ -523,6 +597,14 @@ static int ora_res_row(void *res, q_value_t *vals, int ncols, char *err, size_t 
     int        n;
 
     if (r == NULL || vals == NULL) return Q_ERR_INVAL;
+
+    if (r->lobbufs != NULL) {
+        for (int i = 0; i < r->ncols; i++) {
+            free(r->lobbufs[i]);
+            r->lobbufs[i] = NULL;
+        }
+    }
+
     if (dpiStmt_fetch(r->stmt, &found, &buffer_row) < 0) {
         ora_copy_dpi_err(err, errlen, r->ctx, NULL);
         return Q_ERR;
@@ -567,6 +649,18 @@ static int ora_res_row(void *res, q_value_t *vals, int ncols, char *err, size_t 
             vals[i].type = Q_VAL_DOUBLE;
             vals[i].dbl  = data->value.asDouble;
             break;
+        case DPI_NATIVE_TYPE_LOB: {
+            char     *buf = NULL;
+            uint32_t  len = 0;
+            if (ora_read_lob(r, i, data->value.asLOB,
+                             &buf, &len, err, errlen) != Q_OK) {
+                return Q_ERR;
+            }
+            vals[i].type = r->binary[i] ? Q_VAL_BLOB : Q_VAL_STRING;
+            vals[i].str  = buf;
+            vals[i].len  = len;
+            break;
+        }
         case DPI_NATIVE_TYPE_BYTES:
             vals[i].type = r->binary[i] ? Q_VAL_BLOB : Q_VAL_STRING;
             vals[i].str  = data->value.asBytes.ptr != NULL
@@ -805,7 +899,7 @@ static int ora_stmt_bind(void *stmt, const q_value_t *params, int n,
             data->isNull = 0;
             data->value.asDouble = v->dbl;
         } else {
-            if (dpiVar_setFromBytes(var, 1,
+            if (dpiVar_setFromBytes(var, 0,
                                     v->str != NULL ? v->str : "",
                                     v->len > UINT32_MAX ? 0 : (uint32_t)v->len) < 0) {
                 ora_copy_dpi_err(err, errlen, os->ctx, NULL);

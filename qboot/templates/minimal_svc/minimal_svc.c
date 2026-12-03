@@ -13,9 +13,9 @@
  *   curl http://127.0.0.1:9090/health
  */
 
-#include <q/conf.h>
-#include <q/http.h>
-#include <q/log.h>
+#include <q_conf.h>
+#include <q_http.h>
+#include <q_log.h>
 
 #include <signal.h>
 #include <stdio.h>

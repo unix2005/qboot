@@ -43,7 +43,7 @@ q_error_cat("sql", "select failed: %s, sql=%s", err, sql);
 
 ---
 
-## 3. 新接口（建议放 `qboot/log/include/q/log.h`）
+## 3. 新接口（建议放 `qboot/log/include/q_log.h`）
 
 ```c
 #ifndef Q_LOG_H

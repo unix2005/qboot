@@ -1,5 +1,5 @@
-#include <q/core/threadpool.h>
-#include <q/core/types.h>
+#include <q_core_threadpool.h>
+#include <q_core_types.h>
 
 #include <pthread.h>
 #include <stdlib.h>

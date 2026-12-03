@@ -1,9 +1,9 @@
-#include <q/core/ds.h>
-#include <q/core/mem.h>
-#include <q/core/str.h>
-#include <q/core/threadpool.h>
-#include <q/core/time.h>
-#include <q/core/types.h>
+#include <q_core_ds.h>
+#include <q_core_mem.h>
+#include <q_core_str.h>
+#include <q_core_threadpool.h>
+#include <q_core_time.h>
+#include <q_core_types.h>
 
 #include <stdatomic.h>
 #include <stdio.h>

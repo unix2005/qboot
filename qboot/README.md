@@ -1,7 +1,7 @@
 # qboot
 
 C 语言微服务框架：nginx 接入 + XML 外置 SQL + Consul 注册发现 + 模块化库。
-命名约定：库 `libq_xxx`，函数/类型 `q_`，宏/枚举 `Q_`，头文件 `q/xxx.h`。
+命名约定：库 `libq_xxx`，函数/类型 `q_`，宏/枚举 `Q_`，头文件 `q_xxx.h`。
 
 新机器上三步走：
 

@@ -1,6 +1,6 @@
-#include <q/log.h>
-#include <q/core/time.h>
-#include <q/core/types.h>
+#include <q_log.h>
+#include <q_core_time.h>
+#include <q_core_types.h>
 
 #include <errno.h>
 #include <fcntl.h>

@@ -5,7 +5,7 @@
  *   3) 响应体用可增长缓冲收，避免预估长度
  */
 
-#include <q/httpc.h>
+#include <q_httpc.h>
 
 #include <curl/curl.h>
 

@@ -24,7 +24,7 @@ find_path(ODPI_INCLUDE NAMES dpi.h
           $ENV{ODPI_ROOT}/include
           $ENV{ODPI_ROOT})
 
-find_library(ODPI_LIB NAMES odpi
+find_library(ODPI_LIB NAMES odpic odpi
     PATH_SUFFIXES lib lib64
     HINTS /usr/local/opt/odpi/lib
           /opt/homebrew/opt/odpi/lib

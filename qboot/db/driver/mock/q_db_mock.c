@@ -6,8 +6,8 @@
  * 目的：没有真实数据库时，mapper / 池 / 事务 / 映射照样能端到端自测。
  */
 
-#include <q/db.h>
-#include <q/db_mock.h>
+#include <q_db.h>
+#include <q_db_mock.h>
 
 #include <stdio.h>
 #include <stdlib.h>

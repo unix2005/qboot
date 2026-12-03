@@ -1,4 +1,4 @@
-#include <q/core/ds.h>
+#include <q_core_ds.h>
 
 #include <stdlib.h>
 #include <string.h>

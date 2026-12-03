@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="dict">
+
+    <sql id="Base_Column_List">
+        ID_NO,
+        DICT_TYPE,
+        DICT_CODE,
+        DICT_LABEL,
+        DICT_SORT,
+        PARENT_ID,
+        IS_DEFAULT,
+        IS_STATUS,
+        NOTE_MSG,
+        EXT_JSON,
+        TO_CHAR(CREATE_TIME, 'YYYY-MM-DD HH24:MI:SS') AS CREATE_TIME,
+        TO_CHAR(MODIFY_TIME, 'YYYY-MM-DD HH24:MI:SS') AS MODIFY_TIME,
+        CREATE_BY,
+        MODIFY_BY
+    </sql>
+
+    <sql id="Search_Where">
+        <where>
+            <if test="dictType != null and dictType != ''">AND DICT_TYPE = #{dictType}</if>
+            <if test="dictCode != null and dictCode != ''">AND DICT_CODE = #{dictCode}</if>
+            <if test="label != null and label != ''">AND DICT_LABEL LIKE '%' || #{label} || '%'</if>
+            <if test="status != null">AND IS_STATUS = #{status}</if>
+        </where>
+    </sql>
+
+    <select id="getById">
+        SELECT
+        <include refid="Base_Column_List"/>
+        FROM DB_VMSADM.S_DICT
+        WHERE ID_NO = #{id}
+    </select>
+
+    <select id="types">
+        SELECT DISTINCT DICT_TYPE
+        FROM DB_VMSADM.S_DICT
+        ORDER BY DICT_TYPE
+    </select>
+
+    <select id="count">
+        SELECT COUNT(*) AS TOTAL
+        FROM DB_VMSADM.S_DICT
+        <include refid="Search_Where"/>
+    </select>
+
+    <select id="search">
+        SELECT
+        <include refid="Base_Column_List"/>
+        FROM DB_VMSADM.S_DICT
+        <include refid="Search_Where"/>
+        ORDER BY DICT_SORT, ID_NO
+        OFFSET #{offset} ROWS FETCH NEXT #{size} ROWS ONLY
+    </select>
+
+</mapper>

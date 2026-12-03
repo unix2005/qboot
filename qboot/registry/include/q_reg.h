@@ -1,8 +1,8 @@
 #ifndef Q_REG_H
 #define Q_REG_H
 
-#include <q/core/types.h>
-#include <q/httpc.h>
+#include <q_core_types.h>
+#include <q_httpc.h>
 
 #include <stddef.h>
 

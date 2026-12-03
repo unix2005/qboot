@@ -10,11 +10,11 @@
  *   curl -i http://127.0.0.1:8081/api/users/42
  */
 
-#include <q/http.h>
+#include <q_http.h>
 
-#include <q/conf.h>
-#include <q/core/types.h>
-#include <q/log.h>
+#include <q_conf.h>
+#include <q_core_types.h>
+#include <q_log.h>
 
 #include <signal.h>
 #include <stdio.h>

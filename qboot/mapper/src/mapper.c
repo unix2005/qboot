@@ -5,11 +5,11 @@
 
 #include "q_mapper_int.h"
 
-#include <q/core/mem.h>
-#include <q/core/str.h>
-#include <q/core/time.h>
-#include <q/core/types.h>
-#include <q/log.h>
+#include <q_core_mem.h>
+#include <q_core_str.h>
+#include <q_core_time.h>
+#include <q_core_types.h>
+#include <q_log.h>
 
 #include <ctype.h>
 #include <dirent.h>
@@ -33,6 +33,42 @@ struct q_ctx
     q_dbp_t *pool;
     int debug;
 };
+
+static char *blob_to_base64(const void *data, size_t len)
+{
+    static const char tab[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const unsigned char *p = data;
+    size_t               olen = ((len + 2) / 3) * 4;
+    char                *out = malloc(olen + 1);
+    size_t               i = 0, o = 0;
+
+    if (out == NULL) return NULL;
+    while (i + 3 <= len) {
+        uint32_t v = ((uint32_t)p[i] << 16) |
+                     ((uint32_t)p[i + 1] << 8) |
+                     (uint32_t)p[i + 2];
+        out[o++] = tab[(v >> 18) & 0x3f];
+        out[o++] = tab[(v >> 12) & 0x3f];
+        out[o++] = tab[(v >> 6) & 0x3f];
+        out[o++] = tab[v & 0x3f];
+        i += 3;
+    }
+    if (i < len) {
+        uint32_t v = (uint32_t)p[i] << 16;
+        out[o++] = tab[(v >> 18) & 0x3f];
+        if (i + 1 < len) {
+            v |= (uint32_t)p[i + 1] << 8;
+            out[o++] = tab[(v >> 12) & 0x3f];
+            out[o++] = tab[(v >> 6) & 0x3f];
+        } else {
+            out[o++] = '=';
+            out[o++] = '=';
+        }
+    }
+    out[o] = '\0';
+    return out;
+}
 
 /* ---------------- SQL 构建 ---------------- */
 
@@ -768,9 +804,18 @@ int q_ctx_query(q_ctx_t *c, const char *id, json_t *params, json_t **out, char *
                 jv = json_real(v->dbl);
                 break;
             case Q_VAL_STRING:
-            case Q_VAL_BLOB:
                 jv = json_stringn(v->str ? v->str : "", v->len);
                 break;
+            case Q_VAL_BLOB: {
+                char *b64 = blob_to_base64(v->str != NULL ? v->str : "", v->len);
+                if (b64 == NULL) {
+                    jv = json_null();
+                } else {
+                    jv = json_string(b64);
+                    free(b64);
+                }
+                break;
+            }
             default:
                 jv = json_null();
                 break;

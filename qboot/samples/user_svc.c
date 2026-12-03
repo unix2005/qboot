@@ -12,13 +12,13 @@
  *   curl -XPOST http://127.0.0.1:8081/user -d '{"name":"lisi","age":20,"balance":1.5,"status":1}'
  */
 
-#include <q/conf.h>
-#include <q/db.h>
-#include <q/db_mock.h>
-#include <q/http.h>
-#include <q/log.h>
-#include <q/mapper.h>
-#include <q/reg.h>
+#include <q_conf.h>
+#include <q_db.h>
+#include <q_db_mock.h>
+#include <q_http.h>
+#include <q_log.h>
+#include <q_mapper.h>
+#include <q_reg.h>
 
 #include <jansson.h>
 #include <signal.h>

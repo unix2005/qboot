@@ -5,8 +5,8 @@
  * 参数绑定、结果列绑定、类型映射与达梦方言。
  */
 
-#include <q/db.h>
-#include <q/core/types.h>
+#include <q_db.h>
+#include <q_core_types.h>
 
 #include <DPI.h>
 #include <DPIext.h>

@@ -48,7 +48,7 @@ TMPDIR_SMOKE="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_SMOKE"' EXIT
 
 cat > "$TMPDIR_SMOKE/smoke.c" <<'EOF'
-#include <q/db.h>
+#include <q_db.h>
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -152,7 +152,7 @@ need cc "安装 C 编译器"
 cc -std=c11 $INCS "$TMPDIR_SMOKE/smoke.c" \
     "$BDIR/lib/libq_db_oracle.a" "$BDIR/lib/libq_db.a" \
     "$BDIR/lib/libq_log.a" "$BDIR/lib/libq_core.a" \
-    $LIBDIR -lodpi -lpthread -lm -ldl \
+    $LIBDIR -lodpic -lpthread -lm -ldl \
     -o "$TMPDIR_SMOKE/smoke" \
     || die "编译冒烟程序失败" "检查 ODPI_ROOT 与构建库顺序"
 

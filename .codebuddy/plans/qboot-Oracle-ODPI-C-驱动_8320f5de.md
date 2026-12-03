@@ -48,7 +48,7 @@ todos:
 ## 技术栈选择
 
 - 现有工程：C11 和 CMake，库产物为 `libq_x.a`，并通过 `q_derive_shared()` 自动派生 `.so`。
-- 复用抽象：`q/db.h` 中的 `q_db_ops_t`、`q_db_driver_t`、`q_dialect_t`、`q_dsn_t` 和驱动注册表。
+- 复用抽象：`q_db.h` 中的 `q_db_ops_t`、`q_db_driver_t`、`q_dialect_t`、`q_dsn_t` 和驱动注册表。
 - 数据库依赖：ODPI-C 作为可选开发依赖；运行期依赖 Oracle Instant Client 基础包。
 - 构建策略：参照 MySQL 驱动的 `find_path` / `find_library` 模式；缺少 ODPI-C 时跳过 `libq_db_oracle`，不阻断其他模块。
 
@@ -110,7 +110,7 @@ flowchart LR
 ```text
 /home/qiao/work/qboot/qboot/
 ├── db/
-│   ├── include/q/db.h
+│   ├── include/q_db.h
 │   │   # [MODIFY] 增加 q_db_register_oracle() 声明；在 q_db_ops_t 尾部增加可选 tx_begin 回调，并补充用途注释。
 │   ├── src/db.c
 │   │   # [MODIFY] q_tx_begin() 优先调用 ops->tx_begin，空指针时保留现有 START TRANSACTION fallback。

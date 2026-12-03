@@ -31,7 +31,7 @@
 ## 3. install / export
 
 ```
-include/q/**.h
+include/q_*.h
 lib/libq_*.a   lib/libq_*.so*
 lib/pkgconfig/qboot.pc
 lib/cmake/qboot/qboot-config.cmake

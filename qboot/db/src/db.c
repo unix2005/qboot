@@ -1,8 +1,8 @@
-#include <q/db.h>
+#include <q_db.h>
 
-#include <q/core/time.h>
-#include <q/core/types.h>
-#include <q/log.h>
+#include <q_core_time.h>
+#include <q_core_types.h>
+#include <q_log.h>
 
 #include <pthread.h>
 #include <stdatomic.h>

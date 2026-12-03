@@ -173,7 +173,7 @@ install(TARGETS ${QBOOT_INSTALL_TARGETS}
         LIBRARY DESTINATION lib
         RUNTIME DESTINATION bin)
 
-# 各模块的 include/q/... 合并装到同一个 include/q/ 下
+# 各模块的 include/q_*.h 合并装到同一个 include/ 下
 foreach(m core log conf db mapper httpc registry http)
     if(IS_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/${m}/include)
         install(DIRECTORY ${m}/include/ DESTINATION include)

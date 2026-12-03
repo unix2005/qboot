@@ -50,17 +50,25 @@ log "prefix: $PREFIX"
 # 每个库都依赖的第三方组件，提前查，缺了就给出一条能直接复制的修复命令
 step "依赖检查"
 missing=0
+have_header() {
+    local p
+    for p in /usr/include/"$1" /usr/include/*/"$1" \
+             /usr/local/include/"$1" /usr/local/include/*/"$1"; do
+        [ -e "$p" ] && return 0
+    done
+    return 1
+}
 check_pc() {   # check_pc <pkg-config 名> <apt 包名>
     if have pkg-config && pkg-config --exists "$1"; then
         ok "$1 ($(pkg-config --modversion "$1" 2>/dev/null || echo '?'))"
-    elif ls /usr/include/$2.h /usr/include/*/$2.h >/dev/null 2>&1; then
+    elif have_header "$2.h"; then
         ok "$2 头文件存在"
     else
         warn "缺少 $1"; missing=1
     fi
 }
 check_header() { # check_header <头文件> <apt 包名>
-    if ls /usr/include/$1 /usr/include/*/$1 /usr/local/include/$1 >/dev/null 2>&1; then
+    if have_header "$1"; then
         ok "$1"
     else
         warn "缺少 $1"; missing=1
@@ -102,18 +110,28 @@ grep -qiE "^CMake Error|Could NOT find" /tmp/qboot-cmake.log \
 step "编译（jobs=$JOBS）"
 cmake --build "$BDIR" -j"$JOBS" 2>&1 | tail -40
 
+step "复制头文件"
+rm -rf "$BDIR/include"
+mkdir -p "$BDIR/include"
+for m in core log conf db mapper httpc registry http; do
+    if [ -d "$QBOOT_ROOT/$m/include" ]; then
+        cp -R "$QBOOT_ROOT/$m/include/." "$BDIR/include/"
+    fi
+done
+ok "头文件已复制到 $BDIR/include ($(find "$BDIR/include" -name '*.h' | wc -l | tr -d ' ') 个)"
+
 step "产物"
 echo "--- 静态库 (.a) ---"
 ls -1 "$BDIR"/lib/*.a 2>/dev/null | xargs -n1 basename || warn "没有 .a"
 echo "--- 动态库 (.so/.dylib) ---"
 ls -1 "$BDIR"/lib/*.so "$BDIR"/lib/*.dylib 2>/dev/null | xargs -n1 basename \
-    || warn "没有动态库（--shared 0 时正常）"
+    || warn "没有动态库（--no-shared 时正常）"
 echo "--- 可执行文件 ---"
 ls -1 "$BDIR"/bin/* 2>/dev/null | xargs -n1 basename || true
 
 if [ "$INSTALL" != "1" ]; then
-    step "跳过 install（--install 0）"
-    log "产物目录: $BDIR/lib  $BDIR/bin"
+    step "跳过 install（--no-install）"
+    log "产物目录: $BDIR/lib  $BDIR/bin  $BDIR/include"
     exit 0
 fi
 
@@ -128,7 +146,7 @@ ok "已安装"
 
 step "验证安装结果"
 echo "--- 头文件 ---"
-ls -1 "$PREFIX"/include/q/*.h 2>/dev/null | xargs -n1 basename | tr '\n' ' '; echo
+ls -1 "$PREFIX"/include/q_*.h 2>/dev/null | xargs -n1 basename | tr '\n' ' '; echo
 echo "--- pkg-config ---"
 if have pkg-config; then
     export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"

@@ -6,13 +6,13 @@
  *   Q_LOG_LEVEL=error ./demo_svc samples/conf/app.ini     # 环境变量覆盖
  */
 
-#include <q/conf.h>
-#include <q/log.h>
+#include <q_conf.h>
+#include <q_log.h>
 
-#include <q/core/mem.h>
-#include <q/core/threadpool.h>
-#include <q/core/time.h>
-#include <q/core/types.h>
+#include <q_core_mem.h>
+#include <q_core_threadpool.h>
+#include <q_core_time.h>
+#include <q_core_types.h>
 
 #include <signal.h>
 #include <stdatomic.h>

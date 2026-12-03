@@ -9,8 +9,8 @@
 #include <libxml/parser.h>
 #include <libxml/tree.h>
 
-#include <q/core/types.h>
-#include <q/log.h>
+#include <q_core_types.h>
+#include <q_log.h>
 
 #include <ctype.h>
 #include <stdio.h>

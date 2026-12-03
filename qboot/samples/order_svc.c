@@ -23,14 +23,14 @@
  * qmock_expect），接上真库以后这里就是真实数据，业务代码一行都不用改。
  */
 
-#include <q/conf.h>
-#include <q/db.h>
-#include <q/db_mock.h>
-#include <q/http.h>
-#include <q/httpc.h>
-#include <q/log.h>
-#include <q/mapper.h>
-#include <q/reg.h>
+#include <q_conf.h>
+#include <q_db.h>
+#include <q_db_mock.h>
+#include <q_http.h>
+#include <q_httpc.h>
+#include <q_log.h>
+#include <q_mapper.h>
+#include <q_reg.h>
 
 #include <jansson.h>
 #include <signal.h>

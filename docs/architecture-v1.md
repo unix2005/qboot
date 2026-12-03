@@ -12,7 +12,7 @@
 | 库 | `libq_<模块>` | `libq_core.a`、`libq_db.a` |
 | 函数 / 类型 | `q_` | `q_app_new()`、`q_conn_t` |
 | 宏 / 枚举 | `Q_` | `Q_ROUTE_GET`、`Q_T_INT64` |
-| 头文件 | `q/<模块>.h` | `#include <q/boot.h>` |
+| 头文件 | `q_<模块>.h` | `#include <q_http.h>` |
 
 ## 已确认决策（v0.2）
 
@@ -154,7 +154,7 @@ qboot/
 ├── log/  conf/  json/
 ├── http/                   # → libq_http
 ├── db/
-│   ├── include/q/db.h      # 抽象接口（稳定，不随驱动变动）
+│   ├── include/q_db.h      # 抽象接口（稳定，不随驱动变动）
 │   ├── driver/mysql/       # → libq_db_mysql（本期）
 │   ├── driver/oracle/      # 后期
 │   └── driver/dameng/      # 后期
@@ -361,7 +361,7 @@ typedef struct q_db_driver {
 最小服务的 `main.c`：
 
 ```c
-#include <q/boot.h>
+#include <q_http.h>
 
 static int user_get(q_req_t *req, q_resp_t *resp, void *ud) {
     q_json_t *p = q_json_new();

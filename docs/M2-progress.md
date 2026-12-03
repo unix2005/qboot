@@ -105,7 +105,7 @@ SELECT id, user_name, age, balance, status, created_at FROM t_user ORDER BY id L
    `from_json()` 补上数组/对象：非空即真。
 5. **`foreach` 每项带多余空白** —— 拼出 `( ? , ? , ? )`。改成每项单独渲染后 trim。
 6. **`db.c` 的 `conn_destroy` 隐式声明** —— 定义在 `q_dbp_free` 之后，加前向声明。
-7. **`db.h` 没有带 `q/core/types.h`** —— 公共头文件返回 `Q_OK/Q_ERR_*` 却不提供定义，
+7. **`db.h` 没有带 `q_core_types.h`** —— 公共头文件返回 `Q_OK/Q_ERR_*` 却不提供定义，
    调用方得自己猜。已补上。
 8. **mock 的 `insert_id` 回填早于自增** —— 调用方永远拿到上一次的值。
 9. **mock 保存的参数指针悬空** —— mapper 绑完就释放自己的缓冲，mock 里留的是野指针。

@@ -8,11 +8,11 @@
  *   健康实例  GET /v1/health/service/<name>?passing=1
  */
 
-#include <q/reg.h>
+#include <q_reg.h>
 
-#include <q/core/ds.h>
-#include <q/core/time.h>
-#include <q/log.h>
+#include <q_core_ds.h>
+#include <q_core_time.h>
+#include <q_log.h>
 
 #include <jansson.h>
 

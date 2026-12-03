@@ -2,7 +2,7 @@
 #define Q_DB_H
 
 /* 错误码 Q_OK / Q_ERR_* 是本头文件契约的一部分，直接带上，调用方不必再猜 */
-#include <q/core/types.h>
+#include <q_core_types.h>
 
 #include <stddef.h>
 #include <stdint.h>

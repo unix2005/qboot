@@ -21,8 +21,8 @@
  *   http { include upstream/*.conf; server { location /api/user/ { proxy_pass http://user-svc/; } } }
  */
 
-#include <q/log.h>
-#include <q/reg.h>
+#include <q_log.h>
+#include <q_reg.h>
 
 #include <stdio.h>
 #include <stdlib.h>

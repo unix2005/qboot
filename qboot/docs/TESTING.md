@@ -372,7 +372,7 @@ curl -s http://127.0.0.1:8080/user/1
 | 脚本 | 用途 | 关键选项 |
 |---|---|---|
 | `install_deps_ubuntu.sh` | 装依赖（只装包，不编译） | `--with-consul --with-mysql-server --with-nginx --dry-run` |
-| `build.sh` | 编译 + 安装 | `--prefix --type --jobs --asan --shared 0 --clean --no-install` |
+| `build.sh` | 编译 + 安装 | `--prefix --type --jobs --asan --no-shared --clean --no-install` |
 | `test_all.sh` | 跑全部单元测试 + 产物检查 | `--build --asan --filter mapper --verbose` |
 | `run_demo.sh` | 一键起 demo 跑一遍 | `--keep --build --mode mysql` |
 | `smoke_mysql.sh` | 真库端到端 | `--user --pass --host --port --db --sudo --skip-ddl` |

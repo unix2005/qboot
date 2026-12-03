@@ -1,7 +1,7 @@
-#include <q/conf.h>
+#include <q_conf.h>
 
-#include <q/core/ds.h>
-#include <q/core/str.h>
+#include <q_core_ds.h>
+#include <q_core_str.h>
 
 #include <ctype.h>
 #include <stdio.h>

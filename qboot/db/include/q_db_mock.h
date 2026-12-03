@@ -1,7 +1,7 @@
 #ifndef Q_DB_MOCK_H
 #define Q_DB_MOCK_H
 
-#include <q/db.h>
+#include <q_db.h>
 
 #include <stddef.h>
 #include <stdint.h>

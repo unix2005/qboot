@@ -43,9 +43,11 @@ sudo ./scripts/install_deps_ubuntu.sh     # Ubuntu 装依赖（只做一次）
 ./scripts/build.sh --prefix /opt/qboot    # 换安装前缀
 ./scripts/build.sh --type Debug --clean   # Debug + 清空重编
 ./scripts/build.sh --asan                 # ASan 构建（查内存问题）
-./scripts/build.sh --shared 0             # 只产出 .a
+./scripts/build.sh --no-shared            # 只产出 .a
 ./scripts/build.sh --help                 # 全部选项
 ```
+
+编译完成后，脚本会把各模块的公共头文件同步到 `build/include/`，外部程序可直接使用 `-Ibuild/include`。手工执行 `cmake --build` 不会自动复制头文件，可改用 `cmake --install` 或手动复制。
 
 手工等价命令：
 
@@ -103,7 +105,7 @@ build/bin/test_core test_log test_conf test_mapper test_reg
 ## 3. 安装布局
 
 ```
-<prefix>/include/q/core/*.h   conf.h  db.h  db_mock.h  http.h  httpc.h  log.h  mapper.h  reg.h
+<prefix>/include/q_*.h
 <prefix>/lib/libq_*.a
 <prefix>/lib/libq_*.so*
 <prefix>/lib/pkgconfig/qboot.pc
@@ -186,7 +188,7 @@ cc -o my_svc my_svc.c -I/usr/local/include \
    -L/usr/local/lib \
    -lq_http -lq_mapper -lq_reg -lq_httpc -lq_db_mysql -lq_db_mock -lq_db_oracle -lq_db_dameng -lq_db \
    -lq_conf -lq_log -lq_core \
-   -levent -levent_pthreads -lcurl -lxml2 -ljansson -lmariadb -lodpi -ldmdpi -lpthread
+   -levent -levent_pthreads -lcurl -lxml2 -ljansson -lmariadb -lodpic -ldmdpi -lpthread
 ```
 
 顺序是**依赖者在前、被依赖者在后**，GNU ld 对静态库顺序敏感，别乱排。

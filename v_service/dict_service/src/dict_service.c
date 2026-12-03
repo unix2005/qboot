@@ -14,11 +14,11 @@
  *   GET /dict/:id
  */
 
-#include <q/conf.h>
-#include <q/db.h>
-#include <q/http.h>
-#include <q/log.h>
-#include <q/mapper.h>
+#include <q_conf.h>
+#include <q_db.h>
+#include <q_http.h>
+#include <q_log.h>
+#include <q_mapper.h>
 
 #include <jansson.h>
 

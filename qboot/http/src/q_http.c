@@ -5,12 +5,12 @@
  * 由内核分发连接；连接对象绑定到接收它的线程，生命周期内不跨线程。
  */
 
-#include <q/http.h>
+#include <q_http.h>
 
-#include <q/core/ds.h>
-#include <q/core/str.h>
-#include <q/core/types.h>
-#include <q/log.h>
+#include <q_core_ds.h>
+#include <q_core_str.h>
+#include <q_core_types.h>
+#include <q_log.h>
 
 #include "llhttp.h"
 

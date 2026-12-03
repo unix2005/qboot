@@ -2,7 +2,7 @@
 
 面向"我要用 qboot 写一个微服务"的人。读这一篇 + `samples/` 和 `templates/` 就够了。
 
-命名约定：库 `libq_xxx`、函数/类型 `q_` 前缀、宏/枚举 `Q_` 前缀、头文件 `<q/xxx.h>`。
+命名约定：库 `libq_xxx`、函数/类型 `q_` 前缀、宏/枚举 `Q_` 前缀、头文件 `<q_xxx.h>`。
 
 ## 1. 十分钟写第一个服务
 
@@ -23,9 +23,9 @@ make && ./minimal_svc app.ini
 ### 1.2 骨架长什么样
 
 ```c
-#include <q/conf.h>
-#include <q/http.h>
-#include <q/log.h>
+#include <q_conf.h>
+#include <q_http.h>
+#include <q_log.h>
 
 static int h_hello(q_req_t *req, q_resp_t *resp, void *ud)
 {

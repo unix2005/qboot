@@ -1,4 +1,4 @@
-#include <q/core/str.h>
+#include <q_core_str.h>
 
 #include <ctype.h>
 #include <stdio.h>

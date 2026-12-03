@@ -1,5 +1,5 @@
-#include <q/core/mem.h>
-#include <q/core/types.h>
+#include <q_core_mem.h>
+#include <q_core_types.h>
 
 #include <stdatomic.h>
 #include <stdlib.h>

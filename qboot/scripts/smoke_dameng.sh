@@ -46,7 +46,7 @@ TMPDIR_SMOKE="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_SMOKE"' EXIT
 
 cat > "$TMPDIR_SMOKE/smoke.c" <<'EOF'
-#include <q/db.h>
+#include <q_db.h>
 
 #include <inttypes.h>
 #include <stdio.h>

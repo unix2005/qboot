@@ -3,10 +3,10 @@
  * 不依赖真实 Consul：用 libq_http 起一个假 Consul agent（实现它用到的 4 个接口）。
  */
 
-#include <q/http.h>
-#include <q/httpc.h>
-#include <q/log.h>
-#include <q/reg.h>
+#include <q_http.h>
+#include <q_httpc.h>
+#include <q_log.h>
+#include <q_reg.h>
 
 #include <jansson.h>
 #include <pthread.h>

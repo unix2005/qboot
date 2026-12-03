@@ -1,7 +1,7 @@
 #ifndef Q_MAPPER_H
 #define Q_MAPPER_H
 
-#include <q/db.h>
+#include <q_db.h>
 
 #include <jansson.h>
 #include <stddef.h>

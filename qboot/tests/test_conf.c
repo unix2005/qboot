@@ -1,4 +1,4 @@
-#include <q/conf.h>
+#include <q_conf.h>
 
 #include <stdio.h>
 #include <stdlib.h>

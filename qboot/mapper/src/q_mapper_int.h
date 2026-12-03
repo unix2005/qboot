@@ -1,8 +1,8 @@
 #ifndef Q_MAPPER_INT_H
 #define Q_MAPPER_INT_H
 
-#include <q/core/ds.h>
-#include <q/mapper.h>
+#include <q_core_ds.h>
+#include <q_mapper.h>
 
 /* ---------------- AST ---------------- */
 

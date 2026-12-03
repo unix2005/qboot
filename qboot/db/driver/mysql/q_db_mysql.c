@@ -3,10 +3,10 @@
  * 用 ? 占位符，分页用 LIMIT offset,size。
  */
 
-#include <q/db.h>
+#include <q_db.h>
 
-#include <q/core/types.h>
-#include <q/log.h>
+#include <q_core_types.h>
+#include <q_log.h>
 
 #include <mysql.h>
 

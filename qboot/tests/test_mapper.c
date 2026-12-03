@@ -3,10 +3,10 @@
  * 数据库用内存假驱动（libq_db_mock），因此不需要真实 MySQL 也能跑。
  */
 
-#include <q/db.h>
-#include <q/db_mock.h>
-#include <q/log.h>
-#include <q/mapper.h>
+#include <q_db.h>
+#include <q_db_mock.h>
+#include <q_log.h>
+#include <q_mapper.h>
 
 #include <jansson.h>
 #include <stdio.h>

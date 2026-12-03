@@ -128,6 +128,15 @@ arg_help() {
 arg_parse() {
     while [ "$#" -gt 0 ]; do
         case "$1" in
+            --no-*)
+                local k="${1#--no-}"
+                if _arg_isbool "$k"; then
+                    _arg_set "$k" 0
+                else
+                    die "无法识别的参数: $1（用 --help 看用法）"
+                fi
+                shift
+                ;;
             --*=*)
                 local k="${1%%=*}"; k="${k#--}"; local v="${1#*=}"
                 _arg_set "$k" "$v"

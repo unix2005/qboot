@@ -1,7 +1,7 @@
 #ifndef Q_HTTPC_H
 #define Q_HTTPC_H
 
-#include <q/core/types.h>
+#include <q_core_types.h>
 
 #include <stddef.h>
 
