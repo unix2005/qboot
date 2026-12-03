@@ -1,0 +1,22 @@
+[Unit]
+Description=qboot dict-service (Oracle S_DICT read-only API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=qiao
+Group=qiao
+WorkingDirectory=/home/qiao/work/qboot/v_service/dict_service
+EnvironmentFile=/home/qiao/work/qboot/v_service/dict_service/conf/dict_service.env
+Environment=LD_LIBRARY_PATH=/opt/oracle/instantclient_21_11
+ExecStart=/home/qiao/work/qboot/v_service/dict_service/build/dict_service /home/qiao/work/qboot/v_service/dict_service/conf/dict_service.ini
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
