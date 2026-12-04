@@ -128,6 +128,16 @@ q_resp_header(resp, "X-Trace-Id", tid);
 q_resp_status(resp, 204);
 ```
 
+> `q_req_query()` 返回线程内静态缓冲副本，最长 `Q_REQ_QUERY_BUF_SIZE-1`（默认 4095）字节，且下次调用会覆盖。
+> 如果需要真实长度或支持超过 4096 的原始参数，使用 `q_req_query_len()`：
+>
+> ```c
+> size_t vlen = 0;
+> const char *v = q_req_query_len(req, "name", &vlen);
+> ```
+>
+> 返回指针只在请求对象存活期间有效；遇到 `&` 时不是 NUL 结尾，必须按 `vlen` 使用。
+
 handler 返回 int，框架不关心返回值内容（返回 0 即可）。
 
 ### 4.3 线程模型
@@ -280,13 +290,36 @@ json_t *rows = NULL;
 if (q_ctx_query(ctx, "user.getById", p, &rows, err, sizeof(err)) != Q_OK) { ... }
 ```
 
-语句 id 是 `namespace.id`。三个入口：
+语句 id 是 `namespace.id`。四个入口：
 
 | 函数 | 用途 |
 |---|---|
 | `q_ctx_query(ctx, id, params, &rows, err, len)` | 查询，返回 json 数组 |
 | `q_ctx_exec(ctx, id, params, &affected, &insert_id, err, len)` | 更新/删除 |
 | `q_ctx_insert(ctx, id, params, &insert_id, err, len)` | 插入 |
+| `q_ctx_exec_batch(ctx, id, rows, &affected, err, len)` | 批量 DML，最多 5000 行；Oracle/达梦走数组绑定，MySQL 循环执行 |
+
+批量写入示例（建议外层用 `q_ctx_tx()` 包事务）：
+
+```c
+json_t *rows = json_array();
+json_array_append_new(rows, json_pack("{s:i,s:s}", "n", 1, "s", "a"));
+json_array_append_new(rows, json_pack("{s:i,s:s}", "n", 2, "s", "b"));
+
+uint64_t affected = 0;
+q_conn_t *tx = q_ctx_tx(ctx, err, sizeof(err));
+if (q_ctx_exec_batch(ctx, "batch.insert", rows, &affected, err, sizeof(err)) != Q_OK) {
+    q_tx_rollback(tx);
+} else {
+    q_tx_commit(tx);
+}
+```
+
+批量执行要求所有行生成**相同 SQL 和相同参数个数**；`${}` 替换、动态 `<if>` 和 `<foreach>` 不能导致不同行生成不同 SQL。
+
+不同驱动的批量实现策略不同：Oracle 使用 ODPI-C `dpiStmt_executeMany()` 数组绑定；达梦使用 `DSQL_ATTR_PARAMSET_SIZE` + `dpi_bind_param2()` + 一次 `dpi_exec()` 的数组绑定；MySQL Connector/C 没有参数数组绑定接口，因此由驱动内部循环 `bind + execute`。调用方 API 与语义保持一致。
+
+Oracle 查询默认一次提取 5000 行；如果结果集包含很宽的 `LONG RAW` / `LONG VARCHAR` / `XMLTYPE` 列，驱动会估算单行缓冲，超过 256MB 时自动把该查询降为 128 行一批，避免宽列查询过度占用内存。CLOB/BLOB 使用 LOB locator，不按最大长度预分配。
 
 结果直接射进结构体：
 

@@ -83,6 +83,11 @@ typedef struct q_db_ops {
     int  (*stmt_exec)(void *stmt, void **res,
                       uint64_t *affected, uint64_t *insert_id, char *err, size_t errlen);
 
+    /* 可选：批量执行。rows 是 nrows 行、每行 ncols 个参数。 */
+    int  (*stmt_exec_batch)(void *stmt, const q_value_t * const *rows,
+                            uint32_t nrows, uint32_t ncols,
+                            uint64_t *affected, char *err, size_t errlen);
+
     /* 结果集：流式逐行 */
     int  (*res_cols)(void *res, const char ***names, int *ncols);
     int  (*res_row)(void *res, q_value_t *vals, int ncols, char *err, size_t errlen);
@@ -159,6 +164,7 @@ void      q_dbp_free(q_dbp_t *p);
 q_conn_t *q_dbp_get(q_dbp_t *p, char *err, size_t errlen);    /* 借，用完必须 q_dbp_put */
 void      q_dbp_put(q_conn_t *c);
 q_conn_t *q_dbp_tx(q_dbp_t *p, char *err, size_t errlen);     /* 线程事务连接，首次自动 BEGIN */
+q_conn_t *q_dbp_tx_conn(q_dbp_t *p);                          /* 取当前线程事务连接，没有则 NULL */
 
 int  q_conn_exec(q_conn_t *c, const char *sql, uint64_t *affected, uint64_t *insert_id,
                  char *err, size_t errlen);
@@ -170,6 +176,9 @@ int  q_stmt_bind(q_stmt_t *s, const q_value_t *params, int n, char *err, size_t 
 int  q_stmt_query(q_stmt_t *s, q_result_t **out, char *err, size_t errlen);
 int  q_stmt_exec(q_stmt_t *s, uint64_t *affected, uint64_t *insert_id,
                  char *err, size_t errlen);
+int  q_stmt_exec_batch(q_stmt_t *s, const q_value_t * const *rows,
+                       uint32_t nrows, uint32_t ncols,
+                       uint64_t *affected, char *err, size_t errlen);
 void q_stmt_close(q_stmt_t *s);
 
 int  q_result_next(q_result_t *r);        /* 1=取到行，0=结束，<0 出错 */

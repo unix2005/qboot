@@ -303,18 +303,21 @@ static int my_stmt_bind(void *stmt, const q_value_t *params, int n, char *err, s
             b->is_null = &ms->in_null[i];
             break;
         case Q_VAL_INT:
+            ms->in_null[i]   = 0;
             b->buffer_type   = MYSQL_TYPE_LONGLONG;
             b->buffer        = (void *)&v->i64;
             b->buffer_length = sizeof(int64_t);
             b->is_unsigned   = 0;
             break;
         case Q_VAL_DOUBLE:
+            ms->in_null[i]   = 0;
             b->buffer_type   = MYSQL_TYPE_DOUBLE;
             b->buffer        = (void *)&v->dbl;
             b->buffer_length = sizeof(double);
             break;
         case Q_VAL_STRING:
         case Q_VAL_BLOB:
+            ms->in_null[i]   = 0;
             b->buffer_type   = (v->type == Q_VAL_BLOB) ? MYSQL_TYPE_BLOB : MYSQL_TYPE_STRING;
             b->buffer        = (void *)(v->str ? v->str : "");
             ms->in_len[i]    = v->len;
@@ -449,6 +452,37 @@ static int my_stmt_exec(void *stmt, void **res, uint64_t *affected, uint64_t *in
     return Q_OK;
 }
 
+/*
+ * MySQL Connector/C 没有 Oracle 那种数组绑定执行接口。
+ * 这里保持与 q_ctx_exec_batch() 相同的语义，由驱动内部循环 bind + execute。
+ * 优点是调用方代码无需区分数据库；缺点仍是一次网络往返执行一行。
+ */
+static int my_stmt_exec_batch(void *stmt, const q_value_t * const *rows,
+                              uint32_t nrows, uint32_t ncols,
+                              uint64_t *affected, char *err, size_t errlen)
+{
+    my_stmt_t *ms = stmt;
+    uint64_t   total = 0;
+
+    if (affected != NULL) *affected = 0;
+    if (ms == NULL || rows == NULL) return Q_ERR_INVAL;
+    if (nrows == 0 || ncols == 0 || ncols > (uint32_t)ms->nparams) return Q_ERR_INVAL;
+    if (ms->ncols > 0) {
+        snprintf(err, errlen, "batch execute does not support queries");
+        return Q_ERR_INVAL;
+    }
+
+    for (uint32_t r = 0; r < nrows; r++) {
+        uint64_t a = 0;
+        if (my_stmt_bind(ms, rows[r], (int)ncols, err, errlen) != Q_OK) return Q_ERR;
+        if (my_stmt_exec(ms, NULL, &a, NULL, err, errlen) != Q_OK) return Q_ERR;
+        total += a;
+    }
+
+    if (affected != NULL) *affected = total;
+    return Q_OK;
+}
+
 /* ---------------- 方言与注册 ---------------- */
 
 static void mysql_paginate(char *buf, size_t cap, long long offset, long long limit)
@@ -470,6 +504,7 @@ static const q_db_ops_t mysql_ops = {
     .stmt_close = my_stmt_close,
     .stmt_bind  = my_stmt_bind,
     .stmt_exec  = my_stmt_exec,
+    .stmt_exec_batch = my_stmt_exec_batch,
     .res_cols   = my_res_cols,
     .res_row    = my_res_row,
     .res_free   = my_res_free,

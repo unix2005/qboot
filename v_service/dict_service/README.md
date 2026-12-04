@@ -1,6 +1,6 @@
 # dict-service
 
-基于 qboot 的只读字典服务，直接查询 Oracle `DB_VMSADM.S_DICT`。
+基于 qboot 的字典服务，直接读写 Oracle `DB_VMSADM.S_DICT`。
 
 ## 接口
 
@@ -10,6 +10,9 @@
 | GET | `/dict/types` | 字典类型去重列表 |
 | GET | `/dict/search` | 分页检索；参数 `dictType`、`dictCode`、`label`、`status`、`offset`、`size` |
 | GET | `/dict/:id` | 按 `ID_NO` 查询单条字典 |
+| POST | `/dict` | 新建字典，`ID_NO` 取自 `SEQ_DICT_ID.NEXTVAL` |
+| PUT | `/dict/:id` | 更新字典 |
+| DELETE | `/dict/:id` | 删除字典 |
 
 响应统一为：
 
@@ -17,20 +20,52 @@
 {"code":0,"data":{}}
 ```
 
+创建请求体：
+
+```json
+{
+  "dictType": "GENDER",
+  "dictCode": "QBOOT_TEST",
+  "dictLabel": "测试字典",
+  "dictSort": 100,
+  "parentId": 0,
+  "isDefault": 0,
+  "isStatus": 1,
+  "createBy": "qboot",
+  "noteMsg": "smoke",
+  "extJson": "{}"
+}
+```
+
+更新请求体字段与创建相同，但操作人字段改为 `modifyBy`。`noteMsg`、`extJson` 可省略或传 `null`。
+
+创建成功返回：
+
+```json
+{"code":0,"data":{"id":1020,"affected":1}}
+```
+
 ## 构建
 
-服务构建脚本会优先使用已经安装好的 qboot；如果没有，则从同级 `qboot/` 源码构建并安装到本目录的 `.qboot/`。
+构建脚本不再编译 qboot，直接使用环境变量 `QBOOT_LIB` 指向已经安装好的 qboot 库。
 
 ```sh
+export QBOOT_LIB=/home/qiao/q_c_boot/lib
+
 cd v_service/dict_service
 sh build.sh
 ```
 
+`QBOOT_LIB` 可以是：
+
+- qboot 安装目录下的 `lib` 目录，例如 `/home/qiao/q_c_boot/lib`
+- qboot 安装前缀，例如 `/home/qiao/q_c_boot`
+- 某个 `libq_*.a` / `libq_*.so` 文件
+- `qboot-config.cmake` 文件本身
+
 可覆盖的变量：
 
-- `QBOOT_DIR`：qboot 源码目录
-- `QBOOT_PREFIX`：qboot 安装前缀，默认 `.qboot`
-- `ODPI_ROOT`：ODPI-C 源码/安装目录
+- `SERVICE_BUILD_DIR`：服务构建目录，默认 `build`
 - `JOBS`：并行编译数
 
 ## 运行
@@ -68,6 +103,12 @@ Q_MAPPER_DEBUG=1
 
 密码不要写进仓库；生产环境应通过环境变量或 secret 注入 `Q_DB_URL`。
 
+结果加工示例：设置 `Q_DICT_LABEL_PREFIX` 后，`/dict/search` 会在返回前给 `dict_label` 加前缀，把修改前后写入 `logs/dict-service.dict.log`，再把加工后的结果返回前端：
+
+```sh
+Q_DICT_LABEL_PREFIX='[API] ' sh scripts/run.sh
+```
+
 ## Oracle 与 LOB
 
 - DSN 格式：`oracle://user:pass@host:1521/SERVICE`
@@ -86,8 +127,16 @@ sh smoke.sh
 
 冒烟检查 `/health`、`/dict/types`、`/dict/search` 和带 `status` 过滤的检索。
 
+需要同时验证写接口时：
+
+```sh
+SMOKE_WRITE=1 sh smoke.sh
+```
+
+它会创建一条测试字典、更新、再删除，并用 `trap` 保证异常时也清理测试数据。
+
 ## 排障
 
-- 找不到 `qboot-config.cmake`：执行 `sh build.sh` 自动安装 qboot，或显式设置 `QBOOT_DIR`
+- 找不到 `qboot-config.cmake`：检查 `QBOOT_LIB` 是否指向已安装的 qboot `lib` 目录
 - 运行时报找不到 `libodpic.so` / `libclntsh.so`：设置 `ORACLE_CLIENT_LIB_DIR` 或检查 `LD_LIBRARY_PATH`
 - 查询参数不生效：打开 `Q_MAPPER_DEBUG=1`，查看 `logs/dict-service.sql.log`

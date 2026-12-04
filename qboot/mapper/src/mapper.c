@@ -21,6 +21,7 @@
 
 #define Q_MAX_PARAMS 64
 #define Q_STMT_CACHE_MAX 512
+#define Q_BATCH_MAX_ROWS 5000
 
 struct q_mapper
 {
@@ -677,6 +678,7 @@ static int exec_prepared(q_ctx_t *c, q_stmt_def_t *sd, json_t *params, q_result_
     char perr[256];
     int rc;
     int64_t t0;
+    int from_tx = 0;
 
     build_init(&b);
     build_node(&b, sd->root, params, 0);
@@ -688,12 +690,20 @@ static int exec_prepared(q_ctx_t *c, q_stmt_def_t *sd, json_t *params, q_result_
         q_info_cat("sql", "%s | params=%d", b.sql.data ? b.sql.data : "", b.nparams);
     }
 
-    conn = q_dbp_get(c->pool, perr, sizeof(perr));
-    if (conn == NULL)
+    conn = q_dbp_tx_conn(c->pool);
+    if (conn != NULL)
     {
-        snprintf(err, errlen, "get connection failed: %s", perr);
-        build_free(&b);
-        return Q_ERR;
+        from_tx = 1;
+    }
+    else
+    {
+        conn = q_dbp_get(c->pool, perr, sizeof(perr));
+        if (conn == NULL)
+        {
+            snprintf(err, errlen, "get connection failed: %s", perr);
+            build_free(&b);
+            return Q_ERR;
+        }
     }
 
     st = stmt_cached(conn, b.sql.data);
@@ -704,7 +714,7 @@ static int exec_prepared(q_ctx_t *c, q_stmt_def_t *sd, json_t *params, q_result_
         if (rc != Q_OK)
         {
             snprintf(err, errlen, "prepare failed: %s | sql=%s", perr, b.sql.data);
-            q_dbp_put(conn);
+            if (!from_tx) q_dbp_put(conn);
             build_free(&b);
             return rc;
         }
@@ -715,7 +725,7 @@ static int exec_prepared(q_ctx_t *c, q_stmt_def_t *sd, json_t *params, q_result_
     if (rc != Q_OK)
     {
         snprintf(err, errlen, "bind failed: %s", perr);
-        q_dbp_put(conn);
+        if (!from_tx) q_dbp_put(conn);
         build_free(&b);
         return rc;
     }
@@ -730,7 +740,7 @@ static int exec_prepared(q_ctx_t *c, q_stmt_def_t *sd, json_t *params, q_result_
     {
         snprintf(err, errlen, "exec failed: %s | sql=%s", perr, b.sql.data);
         q_result_free(res);
-        q_dbp_put(conn);
+        if (!from_tx) q_dbp_put(conn);
         build_free(&b);
         return rc;
     }
@@ -741,7 +751,7 @@ static int exec_prepared(q_ctx_t *c, q_stmt_def_t *sd, json_t *params, q_result_
     if (insert_id != NULL && res != NULL)
         *insert_id = res->insert_id;
 
-    q_dbp_put(conn);
+    if (!from_tx) q_dbp_put(conn);
 
     if (out != NULL)
     {
@@ -830,6 +840,12 @@ int q_ctx_query(q_ctx_t *c, const char *id, json_t *params, json_t **out, char *
     return Q_OK;
 }
 
+/*
+ * 执行一个 mapper 语句
+ * affected: 本次 DML 影响行数，判断删除/更新是否命中、校验插入是否成功
+ * insert_id: 插入的 id，MYSQL中，数据库自动生成的自增主键。MySQL 自增 ID；Oracle/达梦通常不用。
+ */
+
 int q_ctx_exec(q_ctx_t *c, const char *id, json_t *params, uint64_t *affected, uint64_t *insert_id, char *err,
                size_t errlen)
 {
@@ -845,6 +861,125 @@ int q_ctx_exec(q_ctx_t *c, const char *id, json_t *params, uint64_t *affected, u
         return Q_ERR_NOTFOUND;
     }
     return exec_prepared(c, sd, params, NULL, affected, insert_id, err, errlen);
+}
+
+/*
+ * 批量执行 DML。
+ *
+ * 所有行必须使用同一条 SQL 和同样的参数个数；如果 XML 里有 <if>/<foreach>
+ * 导致不同行生成不同 SQL，这里会拒绝执行，避免 ODPI-C 数组绑定语义错乱。
+ */
+int q_ctx_exec_batch(q_ctx_t *c, const char *id, json_t *rows,
+                     uint64_t *affected, char *err, size_t errlen)
+{
+    q_stmt_def_t     *sd = NULL;
+    build_t          *builds = NULL;
+    const q_value_t **rparams = NULL;
+    q_conn_t         *conn = NULL;
+    q_stmt_t         *st = NULL;
+    char             *sql0 = NULL;
+    char              perr[256];
+    size_t            nrows, i;
+    int               nparams0 = 0;
+    int               from_tx = 0;
+    int               initialized = 0;
+    int               rc = Q_ERR;
+
+    if (affected != NULL) *affected = 0;
+    if (c == NULL || c->mapper == NULL || id == NULL || !json_is_array(rows)) {
+        snprintf(err, errlen, "invalid batch arguments");
+        return Q_ERR_INVAL;
+    }
+    nrows = json_array_size(rows);
+    if (nrows == 0 || nrows > Q_BATCH_MAX_ROWS) {
+        snprintf(err, errlen, "batch rows must be between 1 and %d", Q_BATCH_MAX_ROWS);
+        return Q_ERR_INVAL;
+    }
+
+    sd = q_hash_get(c->mapper->stmts, id);
+    if (sd == NULL) {
+        snprintf(err, errlen, "statement not found: %s", id);
+        return Q_ERR_NOTFOUND;
+    }
+
+    builds = calloc(nrows, sizeof(build_t));
+    rparams = calloc(nrows, sizeof(q_value_t *));
+    if (builds == NULL || rparams == NULL) {
+        snprintf(err, errlen, "out of memory");
+        goto fail;
+    }
+
+    for (i = 0; i < nrows; i++) {
+        json_t *row = json_array_get(rows, i);
+        if (!json_is_object(row)) {
+            snprintf(err, errlen, "batch row %zu is not an object", i);
+            goto fail;
+        }
+
+        build_init(&builds[i]);
+        initialized++;
+        build_node(&builds[i], sd->root, row, 0);
+        sql_tidy(&builds[i].sql);
+
+        if (i == 0) {
+            sql0 = strdup(builds[i].sql.data ? builds[i].sql.data : "");
+            nparams0 = builds[i].nparams;
+            if (sql0 == NULL) {
+                snprintf(err, errlen, "out of memory");
+                goto fail;
+            }
+        } else if (strcmp(sql0, builds[i].sql.data ? builds[i].sql.data : "") != 0 ||
+                   builds[i].nparams != nparams0) {
+            snprintf(err, errlen, "batch rows must generate the same SQL and params");
+            goto fail;
+        }
+        rparams[i] = builds[i].params;
+    }
+    if (nparams0 <= 0) {
+        snprintf(err, errlen, "batch statement has no bind parameters");
+        goto fail;
+    }
+
+    conn = q_dbp_tx_conn(c->pool);
+    if (conn != NULL) {
+        from_tx = 1;
+    } else {
+        conn = q_dbp_get(c->pool, perr, sizeof(perr));
+        if (conn == NULL) {
+            snprintf(err, errlen, "get connection failed: %s", perr);
+            goto fail;
+        }
+    }
+
+    st = stmt_cached(conn, sql0);
+    if (st == NULL) {
+        int np = 0;
+        rc = q_conn_prepare(conn, &st, sql0, &np, perr, sizeof(perr));
+        if (rc != Q_OK) {
+            snprintf(err, errlen, "prepare failed: %s | sql=%s", perr, sql0);
+            goto fail;
+        }
+        stmt_cache_put(conn, sql0, st);
+    }
+    if (st->nparams > 0 && st->nparams != nparams0) {
+        snprintf(err, errlen, "param count mismatch: statement=%d batch=%d", st->nparams, nparams0);
+        goto fail;
+    }
+
+    rc = q_stmt_exec_batch(st, rparams, (uint32_t)nrows, (uint32_t)nparams0,
+                           affected, err, errlen);
+    if (rc == Q_OK && c->debug) {
+        q_info_cat("sql", "batch %s rows=%zu params=%d | sql=%s",
+                   id, nrows, nparams0, sql0);
+    }
+
+fail:
+    if (conn != NULL && !from_tx) q_dbp_put(conn);
+    for (i = 0; i < (size_t)initialized; i++) build_free(&builds[i]);
+    free(rparams);
+    free(builds);
+    free(sql0);
+    return rc;
 }
 
 int q_ctx_insert(q_ctx_t *c, const char *id, json_t *params, uint64_t *insert_id, char *err, size_t errlen)

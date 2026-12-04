@@ -310,6 +310,26 @@ static int mc_res_row(void *res, q_value_t *vals, int ncols, char *err, size_t e
 
 static void mc_res_free(void *res) { free(res); }
 
+static int mc_stmt_exec_batch(void *stmt, const q_value_t * const *rows,
+                              uint32_t nrows, uint32_t ncols,
+                              uint64_t *affected, char *err, size_t errlen)
+{
+    uint64_t total = 0;
+
+    if (affected != NULL) *affected = 0;
+    if (stmt == NULL || rows == NULL) return Q_ERR_INVAL;
+    if (nrows == 0 || ncols == 0) return Q_ERR_INVAL;
+
+    for (uint32_t r = 0; r < nrows; r++) {
+        uint64_t a = 0;
+        if (mc_stmt_bind(stmt, rows[r], (int)ncols, err, errlen) != Q_OK) return Q_ERR;
+        if (mc_stmt_exec(stmt, NULL, &a, NULL, err, errlen) != Q_OK) return Q_ERR;
+        total += a;
+    }
+    if (affected != NULL) *affected = total;
+    return Q_OK;
+}
+
 static const q_db_ops_t mock_ops = {
     .connect     = mc_connect,
     .close       = mc_close,
@@ -319,6 +339,7 @@ static const q_db_ops_t mock_ops = {
     .stmt_close  = mc_stmt_close,
     .stmt_bind   = mc_stmt_bind,
     .stmt_exec   = mc_stmt_exec,
+    .stmt_exec_batch = mc_stmt_exec_batch,
     .res_cols    = mc_res_cols,
     .res_row     = mc_res_row,
     .res_free    = mc_res_free,

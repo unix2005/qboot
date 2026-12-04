@@ -49,7 +49,7 @@ typedef struct
     char method[8];
     char path[512];
     size_t path_len;
-    char query[512];
+    char query[Q_REQ_QUERY_BUF_SIZE];
     size_t query_len;
     kv_t headers[Q_HTTP_HEADERS];
     int nheaders;
@@ -112,7 +112,8 @@ typedef struct
     struct q_req *req;
     struct q_resp resp;
     int closing;
-    int need_reset; /* 本轮消息已处理完，待 execute 返回后 llhttp_reset */
+    int need_reset;   /* 本轮消息已处理完，待 execute 返回后 llhttp_reset */
+    int url_in_query; /* cb_url 是否已遇到 '?'，长 URL 会分多次回调 */
     char hfield[128];
     size_t hfield_len;
 } conn_t;
@@ -169,11 +170,23 @@ static void dispatch(conn_t *c); /* 实现在路由匹配之后 */
 static int cb_url(llhttp_t *p, const char *at, size_t len)
 {
     conn_t *c = p->data;
-    const char *q = memchr(at, '?', len);
 
+    /*
+     * llhttp 对长 URL 会分多次回调 cb_url。必须用 url_in_query 记住状态：
+     * 第一次遇到 '?' 之后的片段，以及后续所有片段，都只能进 query，
+     * 否则后续 query 内容会被误拼到 path 上，导致路由匹配到 /dict/:id。
+     */
+    if (c->url_in_query)
+    {
+        sbuf_append(c->req->impl.query, sizeof(c->req->impl.query), &c->req->impl.query_len, at, len);
+        return 0;
+    }
+
+    const char *q = memchr(at, '?', len);
     if (q != NULL)
     {
         sbuf_append(c->req->impl.path, sizeof(c->req->impl.path), &c->req->impl.path_len, at, (size_t)(q - at));
+        c->url_in_query = 1;
         sbuf_append(c->req->impl.query, sizeof(c->req->impl.query), &c->req->impl.query_len, q + 1,
                     len - (size_t)(q - at) - 1);
     }
@@ -304,6 +317,7 @@ static void send_response(conn_t *c)
         c->req->impl.path[0] = '\0';
         c->req->impl.query_len = 0;
         c->req->impl.query[0] = '\0';
+        c->url_in_query = 0;
         c->req->impl.nheaders = 0;
         c->req->impl.nparams = 0;
         q_str_clear(&c->req->impl.body);
@@ -389,6 +403,7 @@ static void on_read(struct bufferevent *bev, void *arg)
         { /* keep-alive：为下一个请求复位解析器 */
             llhttp_reset(&c->parser);
             c->need_reset = 0;
+            c->url_in_query = 0;
         }
     }
 }
@@ -664,9 +679,15 @@ const char *q_req_param(const q_req_t *r, const char *key)
     return NULL;
 }
 
-const char *q_req_query(const q_req_t *r, const char *key)
+/*
+ * 返回 query 值的原始指针和真实长度。
+ *
+ * 返回地址指向 r->impl.query 内部，不复制、不截断；
+ * 如果后面还有参数，该地址不会以 '\0' 结尾，所以调用方必须按 *len 取内容。
+ */
+const char *q_req_query_len(const q_req_t *r, const char *key, size_t *len)
 {
-    static __thread char buf[256];
+    if (len != NULL) *len = 0;
     if (r == NULL || key == NULL)
         return NULL;
 
@@ -680,17 +701,30 @@ const char *q_req_query(const q_req_t *r, const char *key)
         if (seg > klen && p[klen] == '=' && strncmp(p, key, klen) == 0)
         {
             size_t vlen = seg - klen - 1;
-            if (vlen >= sizeof(buf))
-                vlen = sizeof(buf) - 1;
-            memcpy(buf, p + klen + 1, vlen);
-            buf[vlen] = '\0';
-            return buf;
+            if (len != NULL) *len = vlen;
+            return p + klen + 1;
         }
         if (amp == NULL)
             break;
         p = amp + 1;
     }
     return NULL;
+}
+
+/* 兼容旧接口：复制到线程内静态缓冲，最多 Q_REQ_QUERY_BUF_SIZE-1 字节。 */
+const char *q_req_query(const q_req_t *r, const char *key)
+{
+    static __thread char buf[Q_REQ_QUERY_BUF_SIZE];
+    size_t vlen = 0;
+    const char *v = q_req_query_len(r, key, &vlen);
+
+    if (v == NULL)
+        return NULL;
+    if (vlen >= sizeof(buf))
+        vlen = sizeof(buf) - 1;
+    memcpy(buf, v, vlen);
+    buf[vlen] = '\0';
+    return buf;
 }
 
 void *q_req_ud(const q_req_t *r) { return r ? r->impl.ud : NULL; }

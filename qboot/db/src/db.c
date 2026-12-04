@@ -442,6 +442,12 @@ q_conn_t *q_dbp_tx(q_dbp_t *p, char *err, size_t errlen)
     return c;
 }
 
+q_conn_t *q_dbp_tx_conn(q_dbp_t *p)
+{
+    if (p == NULL || p->slot < 0 || p->slot >= Q_DB_POOL_MAX) return NULL;
+    return t_tx[p->slot];
+}
+
 void q_dbp_stat(q_dbp_t *p, q_dbp_stat_t *out)
 {
     if (out == NULL) return;
@@ -647,6 +653,29 @@ int q_stmt_exec(q_stmt_t *s, uint64_t *affected, uint64_t *insert_id,
 
     if (affected != NULL)  *affected  = a;
     if (insert_id != NULL) *insert_id = i;
+    return rc;
+}
+
+int q_stmt_exec_batch(q_stmt_t *s, const q_value_t * const *rows,
+                      uint32_t nrows, uint32_t ncols,
+                      uint64_t *affected, char *err, size_t errlen)
+{
+    if (affected != NULL) *affected = 0;
+    if (s == NULL || rows == NULL) return Q_ERR_INVAL;
+    if (nrows == 0 || ncols == 0) return Q_ERR_INVAL;
+    if (s->nparams > 0 && (int)ncols != s->nparams) {
+        snprintf(err, errlen, "param count mismatch: need %d got %u", s->nparams, ncols);
+        return Q_ERR_INVAL;
+    }
+    if (s->ops->stmt_exec_batch == NULL) {
+        snprintf(err, errlen, "driver does not support batch execute");
+        return Q_ERR;
+    }
+
+    int64_t t0 = q_time_now_ms();
+    int rc = s->ops->stmt_exec_batch(s->drv_stmt, rows, nrows, ncols, affected, err, errlen);
+    int64_t cost = q_time_now_ms() - t0;
+    if (cost > 200) q_warn_cat("sql", "slow stmt batch %lldms rows=%u", (long long)cost, nrows);
     return rc;
 }
 

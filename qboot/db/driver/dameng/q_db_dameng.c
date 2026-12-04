@@ -60,11 +60,6 @@ static void dm_copy_err(char *err, size_t errlen, sdint2 htype, dhandle h,
     dm_set_err(err, errlen, fallback);
 }
 
-static int dm_rt_ok(DPIRETURN rt)
-{
-    return DSQL_SUCCEEDED(rt) ? Q_OK : Q_ERR;
-}
-
 /* ---------------- SQL 占位符计数 ---------------- */
 
 enum dm_scan_state {
@@ -160,10 +155,17 @@ typedef struct {
 } dm_param_t;
 
 typedef struct {
-    dhstmt     stmt;
+    dhstmt      stmt;
     dm_param_t *params;
-    int        nparams;
-    char      *sql;
+    int         nparams;
+    char       *sql;
+
+    /* 批量绑定：每列一块连续数据缓冲 + indicator/actual length 数组 */
+    char      **batch_data;
+    slength    *batch_ind;
+    slength    *batch_act;
+    size_t     *batch_elem;
+    uint32_t    batch_ncols;
 } dm_stmt_t;
 
 typedef struct {
@@ -635,12 +637,30 @@ static int dm_prepare(void *h, void **stmt, const char *sql, size_t len,
     return Q_OK;
 }
 
+static void dm_batch_release(dm_stmt_t *ds)
+{
+    if (ds == NULL) return;
+    if (ds->batch_data != NULL) {
+        for (uint32_t i = 0; i < ds->batch_ncols; i++) free(ds->batch_data[i]);
+        free(ds->batch_data);
+    }
+    free(ds->batch_ind);
+    free(ds->batch_act);
+    free(ds->batch_elem);
+    ds->batch_data = NULL;
+    ds->batch_ind = NULL;
+    ds->batch_act = NULL;
+    ds->batch_elem = NULL;
+    ds->batch_ncols = 0;
+}
+
 static void dm_stmt_close(void *stmt)
 {
     dm_stmt_t *ds = stmt;
     if (ds == NULL) return;
 
     if (ds->stmt != NULL) dpi_free_stmt(ds->stmt);
+    dm_batch_release(ds);
     if (ds->params != NULL) {
         for (int i = 0; i < ds->nparams; i++) free(ds->params[i].bytes);
         free(ds->params);
@@ -656,6 +676,14 @@ static int dm_stmt_bind(void *stmt, const q_value_t *params, int n,
 
     if (ds == NULL || params == NULL) return Q_ERR_INVAL;
     if (n < 0 || n > ds->nparams) return Q_ERR_INVAL;
+
+    /* 单条绑定前清理批量状态，避免复用缓存语句时仍保留 PARAMSET_SIZE。 */
+    dm_batch_release(ds);
+    if (dpi_set_stmt_attr(ds->stmt, DSQL_ATTR_PARAMSET_SIZE, (dpointer)1, 0) < 0) {
+        dm_copy_err(err, errlen, DSQL_HANDLE_STMT, (dhandle)ds->stmt,
+                    "set paramset size failed");
+        return Q_ERR;
+    }
 
     if (ds->params != NULL) {
         for (int i = 0; i < ds->nparams; i++) free(ds->params[i].bytes);
@@ -775,6 +803,165 @@ static int dm_stmt_exec(void *stmt, void **res, uint64_t *affected,
     return Q_OK;
 }
 
+/*
+ * 达梦数组绑定执行。
+ *
+ * DM DPI 的做法与 Oracle 不同：
+ *   1.每列绑定一块连续缓冲，元素个数为 nrows；
+ *   2.同时绑定 indicator / actual length 数组；
+ *   3.通过 DSQL_ATTR_PARAMSET_SIZE 告诉驱动参数集大小；
+ *   4.调用一次 dpi_exec()，由驱动逐行执行。
+ *
+ * 这仍然是真正的批量绑定，不是 qboot 层循环调用 execute。
+ */
+static int dm_stmt_exec_batch(void *stmt, const q_value_t * const *rows,
+                              uint32_t nrows, uint32_t ncols,
+                              uint64_t *affected, char *err, size_t errlen)
+{
+    dm_stmt_t *ds = stmt;
+    int        rc = Q_ERR;
+
+    if (affected != NULL) *affected = 0;
+    if (ds == NULL || rows == NULL) return Q_ERR_INVAL;
+    if (nrows == 0 || ncols == 0 || ncols > (uint32_t)ds->nparams) return Q_ERR_INVAL;
+
+    dm_batch_release(ds);
+    ds->batch_data = calloc(ncols, sizeof(char *));
+    ds->batch_ind  = calloc((size_t)ncols * nrows, sizeof(slength));
+    ds->batch_act  = calloc((size_t)ncols * nrows, sizeof(slength));
+    ds->batch_elem = calloc(ncols, sizeof(size_t));
+    if (ds->batch_data == NULL || ds->batch_ind == NULL ||
+        ds->batch_act == NULL || ds->batch_elem == NULL) {
+        dm_set_err(err, errlen, "out of memory");
+        goto fail;
+    }
+    ds->batch_ncols = ncols;
+
+    for (uint32_t col = 0; col < ncols; col++) {
+        q_val_type_t base = Q_VAL_NULL;
+        size_t       maxlen = 0;
+        size_t       elem = 1;
+        sdint2       ctype = DSQL_C_NCHAR;
+        sdint2       dtype = DSQL_VARCHAR;
+        ulength      precision = 0;
+        int          found = 0;
+
+        for (uint32_t r = 0; r < nrows; r++) {
+            const q_value_t *v = &rows[r][col];
+            if (v->type == Q_VAL_NULL) continue;
+            if (!found) {
+                base = v->type;
+                found = 1;
+            } else if (v->type != base) {
+                snprintf(err, errlen, "batch column %u has mixed types", col);
+                goto fail;
+            }
+        }
+
+        switch (base) {
+        case Q_VAL_INT:
+            ctype = DSQL_C_SBIGINT;
+            dtype = DSQL_BIGINT;
+            elem = sizeof(int64_t);
+            precision = sizeof(int64_t);
+            break;
+        case Q_VAL_DOUBLE:
+            ctype = DSQL_C_DOUBLE;
+            dtype = DSQL_DOUBLE;
+            elem = sizeof(double);
+            precision = sizeof(double);
+            break;
+        case Q_VAL_STRING:
+        case Q_VAL_BLOB:
+            for (uint32_t r = 0; r < nrows; r++) {
+                const q_value_t *v = &rows[r][col];
+                if (v->type == Q_VAL_NULL) continue;
+                if (v->len > maxlen) maxlen = v->len;
+            }
+            if (maxlen > (size_t)INT32_MAX) {
+                dm_set_err(err, errlen, "batch parameter too large");
+                goto fail;
+            }
+            if (base == Q_VAL_BLOB) {
+                ctype = DSQL_C_BINARY;
+                dtype = DSQL_BLOB;
+            } else if (maxlen > 8188) {
+                dtype = DSQL_CLOB;
+            }
+            elem = maxlen > 0 ? maxlen : 1;
+            precision = (ulength)maxlen;
+            break;
+        case Q_VAL_NULL:
+        default:
+            elem = 1;
+            precision = 0;
+            break;
+        }
+
+        ds->batch_data[col] = calloc(nrows, elem);
+        if (ds->batch_data[col] == NULL) {
+            dm_set_err(err, errlen, "out of memory");
+            goto fail;
+        }
+        ds->batch_elem[col] = elem;
+
+        slength *ind = ds->batch_ind + (size_t)col * nrows;
+        slength *act = ds->batch_act + (size_t)col * nrows;
+        char    *buf = ds->batch_data[col];
+
+        for (uint32_t r = 0; r < nrows; r++) {
+            const q_value_t *v = &rows[r][col];
+
+            if (v->type == Q_VAL_NULL) {
+                ind[r] = DSQL_NULL_DATA;
+                act[r] = 0;
+                continue;
+            }
+            if (base == Q_VAL_INT) {
+                ((int64_t *)buf)[r] = v->i64;
+                ind[r] = (slength)sizeof(int64_t);
+                act[r] = (slength)sizeof(int64_t);
+            } else if (base == Q_VAL_DOUBLE) {
+                ((double *)buf)[r] = v->dbl;
+                ind[r] = (slength)sizeof(double);
+                act[r] = (slength)sizeof(double);
+            } else {
+                size_t n = v->len > 0 ? v->len : 0;
+                memcpy(buf + (size_t)r * elem, v->str != NULL ? v->str : "", n);
+                ind[r] = (slength)n;
+                act[r] = (slength)n;
+            }
+        }
+
+        if (dpi_bind_param2(ds->stmt, (udint2)col + 1, DSQL_PARAM_INPUT,
+                            ctype, dtype, precision, 0,
+                            (dpointer)buf, (slength)elem, ind, act) < 0) {
+            dm_copy_err(err, errlen, DSQL_HANDLE_STMT, (dhandle)ds->stmt,
+                        "batch bind failed");
+            goto fail;
+        }
+    }
+
+    if (dpi_set_stmt_attr(ds->stmt, DSQL_ATTR_PARAMSET_SIZE,
+                          (dpointer)(uint64_t)nrows, 0) < 0) {
+        dm_copy_err(err, errlen, DSQL_HANDLE_STMT, (dhandle)ds->stmt,
+                    "set paramset size failed");
+        goto fail;
+    }
+    if (dpi_exec(ds->stmt) < 0) {
+        dm_copy_err(err, errlen, DSQL_HANDLE_STMT, (dhandle)ds->stmt,
+                    "batch exec failed");
+        goto fail;
+    }
+
+    if (affected != NULL) *affected = dm_affected(ds->stmt);
+    rc = Q_OK;
+
+fail:
+    if (rc != Q_OK) dm_batch_release(ds);
+    return rc;
+}
+
 /* ---------------- 方言与注册 ---------------- */
 
 static const q_db_ops_t dameng_ops = {
@@ -786,6 +973,7 @@ static const q_db_ops_t dameng_ops = {
     .stmt_close = dm_stmt_close,
     .stmt_bind  = dm_stmt_bind,
     .stmt_exec  = dm_stmt_exec,
+    .stmt_exec_batch = dm_stmt_exec_batch,
     .res_cols   = dm_res_cols,
     .res_row    = dm_res_row,
     .res_free   = dm_res_free,

@@ -55,4 +55,39 @@
         OFFSET #{offset} ROWS FETCH NEXT #{size} ROWS ONLY
     </select>
 
+    <select id="nextId">
+        SELECT SEQ_DICT_ID.NEXTVAL AS ID FROM DUAL
+    </select>
+
+    <insert id="insert">
+        INSERT INTO DB_VMSADM.S_DICT (
+            ID_NO, DICT_TYPE, DICT_CODE, DICT_LABEL, DICT_SORT, PARENT_ID,
+            IS_DEFAULT, IS_STATUS, CREATE_TIME, CREATE_BY, NOTE_MSG, EXT_JSON
+        ) VALUES (
+            #{id}, #{dictType}, #{dictCode}, #{dictLabel}, #{dictSort}, #{parentId},
+            #{isDefault}, #{isStatus}, SYSDATE, #{createBy}, #{noteMsg}, #{extJson}
+        )
+    </insert>
+
+    <update id="update">
+        UPDATE DB_VMSADM.S_DICT
+        SET DICT_TYPE  = #{dictType},
+            DICT_CODE  = #{dictCode},
+            DICT_LABEL = #{dictLabel},
+            DICT_SORT  = #{dictSort},
+            PARENT_ID  = #{parentId},
+            IS_DEFAULT = #{isDefault},
+            IS_STATUS  = #{isStatus},
+            NOTE_MSG   = #{noteMsg},
+            EXT_JSON   = #{extJson},
+            MODIFY_TIME = SYSDATE,
+            MODIFY_BY   = #{modifyBy}
+        WHERE ID_NO = #{id}
+    </update>
+
+    <delete id="delete">
+        DELETE FROM DB_VMSADM.S_DICT
+        WHERE ID_NO = #{id}
+    </delete>
+
 </mapper>

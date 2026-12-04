@@ -19,9 +19,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define ORA_ERRBUF        256
-#define ORA_MAX_COL_BYTES 32767
-#define ORA_FETCH_ARRAY   128
+#define ORA_ERRBUF           256
+#define ORA_MAX_COL_BYTES    32767
+#define ORA_FETCH_ARRAY      5000
+#define ORA_FETCH_ARRAY_SAFE 128
+#define ORA_FETCH_MEM_LIMIT  (256ULL * 1024 * 1024)
 
 /* ---------------- 进程级 dpiContext ---------------- */
 
@@ -412,6 +414,49 @@ static uint32_t ora_col_size(const dpiQueryInfo *qi, uint32_t floor_size)
 
 static int ora_define_columns(ora_res_t *r, char *err, size_t errlen)
 {
+    /*
+     * ORA_FETCH_ARRAY=5000 会显著减少网络往返，但 ODPI-C 会按
+     * “每行宽度 × fetch array size”申请列缓冲。若结果集里包含 LONG RAW /
+     * LONG VARCHAR / XMLTYPE 这类最大 32767 字节的列，单列就可能接近 164MB。
+     * 这里先估算一行缓冲，超过 ORA_FETCH_MEM_LIMIT 时把该查询降为
+     * ORA_FETCH_ARRAY_SAFE，避免宽列查询把内存打爆。
+     */
+    uint64_t row_bytes = 0;
+    for (int i = 0; i < r->ncols; i++) {
+        dpiQueryInfo qi;
+        memset(&qi, 0, sizeof(qi));
+        if (dpiStmt_getQueryInfo(r->stmt, (uint32_t)i + 1, &qi) < 0) {
+            ora_copy_dpi_err(err, errlen, r->ctx, NULL);
+            return Q_ERR;
+        }
+        switch (qi.typeInfo.oracleTypeNum) {
+        case DPI_ORACLE_TYPE_BLOB:
+        case DPI_ORACLE_TYPE_CLOB:
+        case DPI_ORACLE_TYPE_NCLOB:
+        case DPI_ORACLE_TYPE_BFILE:
+            row_bytes += 2 * sizeof(void *); /* LOB locator */
+            break;
+        case DPI_ORACLE_TYPE_LONG_VARCHAR:
+        case DPI_ORACLE_TYPE_LONG_NVARCHAR:
+        case DPI_ORACLE_TYPE_XMLTYPE:
+            row_bytes += ORA_MAX_COL_BYTES;
+            break;
+        case DPI_ORACLE_TYPE_RAW:
+        case DPI_ORACLE_TYPE_LONG_RAW:
+            row_bytes += ora_col_size(&qi, 64);
+            break;
+        default:
+            row_bytes += ora_col_size(&qi, 64);
+            break;
+        }
+    }
+    if (row_bytes > ORA_FETCH_MEM_LIMIT / ORA_FETCH_ARRAY) {
+        if (dpiStmt_setFetchArraySize(r->stmt, ORA_FETCH_ARRAY_SAFE) < 0) {
+            ora_copy_dpi_err(err, errlen, r->ctx, NULL);
+            return Q_ERR;
+        }
+    }
+
     r->names  = calloc((size_t)(r->ncols > 0 ? r->ncols : 1), sizeof(char *));
     r->defs   = calloc((size_t)(r->ncols > 0 ? r->ncols : 1), sizeof(dpiVar *));
     r->binary  = calloc((size_t)(r->ncols > 0 ? r->ncols : 1), sizeof(unsigned char));
@@ -795,18 +840,24 @@ static int ora_prepare(void *h, void **stmt, const char *sql, size_t len,
     return Q_OK;
 }
 
+static void ora_vars_release(ora_stmt_t *os)
+{
+    if (os == NULL || os->vars == NULL) return;
+    for (int i = 0; i < os->nvars; i++) {
+        if (os->vars[i] != NULL) dpiVar_release(os->vars[i]);
+    }
+    free(os->vars);
+    os->vars = NULL;
+    os->nvars = 0;
+}
+
 static void ora_stmt_close(void *stmt)
 {
     ora_stmt_t *os = stmt;
     if (os == NULL) return;
 
     if (os->stmt != NULL) dpiStmt_release(os->stmt);
-    if (os->vars != NULL) {
-        for (int i = 0; i < os->nvars; i++) {
-            if (os->vars[i] != NULL) dpiVar_release(os->vars[i]);
-        }
-        free(os->vars);
-    }
+    ora_vars_release(os);
     free(os->sql);
     free(os);
 }
@@ -819,14 +870,7 @@ static int ora_stmt_bind(void *stmt, const q_value_t *params, int n,
     if (os == NULL || params == NULL) return Q_ERR_INVAL;
     if (n < 0 || n > os->nparams) return Q_ERR_INVAL;
 
-    if (os->vars != NULL) {
-        for (int i = 0; i < os->nvars; i++) {
-            if (os->vars[i] != NULL) dpiVar_release(os->vars[i]);
-        }
-        free(os->vars);
-        os->vars = NULL;
-        os->nvars = 0;
-    }
+    ora_vars_release(os);
     if (n == 0) return Q_OK;
 
     os->vars = calloc((size_t)n, sizeof(dpiVar *));
@@ -844,6 +888,8 @@ static int ora_stmt_bind(void *stmt, const q_value_t *params, int n,
         int              size_is_bytes = 1;
         dpiVar          *var = NULL;
         dpiData         *data = NULL;
+        dpiLob          *lob = NULL;
+        int              use_lob = 0;
 
         switch (v->type) {
         case Q_VAL_INT:
@@ -863,9 +909,15 @@ static int ora_stmt_bind(void *stmt, const q_value_t *params, int n,
                 ora_set_err(err, errlen, "string parameter too large");
                 return Q_ERR_INVAL;
             }
-            oracle_type = v->len > 32767 ? DPI_ORACLE_TYPE_LONG_VARCHAR
-                                         : DPI_ORACLE_TYPE_VARCHAR;
-            size = v->len > 0 ? (uint32_t)v->len : 1;
+            if (v->len > 32767) {
+                oracle_type = DPI_ORACLE_TYPE_CLOB;
+                native_type = DPI_NATIVE_TYPE_LOB;
+                size = 0;
+                use_lob = 1;
+            } else {
+                oracle_type = DPI_ORACLE_TYPE_VARCHAR;
+                size = v->len > 0 ? (uint32_t)v->len : 1;
+            }
             break;
         case Q_VAL_BLOB:
             if (v->len > UINT32_MAX) {
@@ -898,6 +950,16 @@ static int ora_stmt_bind(void *stmt, const q_value_t *params, int n,
         } else if (v->type == Q_VAL_DOUBLE) {
             data->isNull = 0;
             data->value.asDouble = v->dbl;
+        } else if (use_lob) {
+            if (dpiConn_newTempLob(os->conn, DPI_ORACLE_TYPE_CLOB, &lob) < 0 ||
+                dpiLob_setFromBytes(lob, v->str != NULL ? v->str : "",
+                                    v->len) < 0 ||
+                dpiVar_setFromLob(var, 0, lob) < 0) {
+                ora_copy_dpi_err(err, errlen, os->ctx, NULL);
+                if (lob != NULL) dpiLob_release(lob);
+                return Q_ERR;
+            }
+            dpiLob_release(lob);
         } else {
             if (dpiVar_setFromBytes(var, 0,
                                     v->str != NULL ? v->str : "",
@@ -961,6 +1023,165 @@ static int ora_stmt_exec(void *stmt, void **res, uint64_t *affected,
     return Q_OK;
 }
 
+/*
+ * Oracle 批量 DML 执行。
+ *
+ * rows[r][c] 表示第 r 行第 c 个绑定参数。
+ * 同一列所有行必须使用相同类型；字符串长度按该列最大值分配。
+ * 字符串超过 32767 字节时整列按临时 CLOB 数组绑定。
+ */
+static int ora_stmt_exec_batch(void *stmt, const q_value_t * const *rows,
+                               uint32_t nrows, uint32_t ncols,
+                               uint64_t *affected, char *err, size_t errlen)
+{
+    ora_stmt_t *os = stmt;
+    uint64_t    count = 0;
+    int         rc = Q_OK;
+
+    if (affected != NULL) *affected = 0;
+    if (os == NULL || rows == NULL) return Q_ERR_INVAL;
+    if (nrows == 0 || ncols == 0 || ncols > (uint32_t)os->nparams) return Q_ERR_INVAL;
+
+    ora_vars_release(os);
+    os->vars = calloc(ncols, sizeof(dpiVar *));
+    if (os->vars == NULL) {
+        ora_set_err(err, errlen, "out of memory");
+        return Q_ERR_NOMEM;
+    }
+    os->nvars = (int)ncols;
+
+    for (uint32_t col = 0; col < ncols; col++) {
+        q_val_type_t     base = Q_VAL_NULL;
+        dpiOracleTypeNum oracle_type = DPI_ORACLE_TYPE_VARCHAR;
+        dpiNativeTypeNum native_type = DPI_NATIVE_TYPE_BYTES;
+        uint32_t         size = 1;
+        int              size_is_bytes = 1;
+        int              use_lob = 0;
+        size_t           maxlen = 0;
+        dpiVar          *var = NULL;
+        dpiData         *data = NULL;
+        int              found_type = 0;
+
+        for (uint32_t r = 0; r < nrows; r++) {
+            const q_value_t *v = &rows[r][col];
+            if (v->type != Q_VAL_NULL) {
+                if (!found_type) {
+                    base = v->type;
+                    found_type = 1;
+                } else if (v->type != base) {
+                    snprintf(err, errlen, "batch column %u has mixed types", col);
+                    return Q_ERR_INVAL;
+                }
+            }
+        }
+
+        switch (base) {
+        case Q_VAL_INT:
+            oracle_type = DPI_ORACLE_TYPE_NUMBER;
+            native_type = DPI_NATIVE_TYPE_INT64;
+            size = 0;
+            size_is_bytes = 0;
+            break;
+        case Q_VAL_DOUBLE:
+            oracle_type = DPI_ORACLE_TYPE_NUMBER;
+            native_type = DPI_NATIVE_TYPE_DOUBLE;
+            size = 0;
+            size_is_bytes = 0;
+            break;
+        case Q_VAL_STRING:
+            for (uint32_t r = 0; r < nrows; r++) {
+                const q_value_t *v = &rows[r][col];
+                if (v->type == Q_VAL_NULL) continue;
+                if (v->len > maxlen) maxlen = v->len;
+            }
+            if (maxlen > UINT32_MAX) {
+                ora_set_err(err, errlen, "batch string parameter too large");
+                return Q_ERR_INVAL;
+            }
+            if (maxlen > 32767) {
+                oracle_type = DPI_ORACLE_TYPE_CLOB;
+                native_type = DPI_NATIVE_TYPE_LOB;
+                size = 0;
+                use_lob = 1;
+            } else {
+                oracle_type = DPI_ORACLE_TYPE_VARCHAR;
+                size = maxlen > 0 ? (uint32_t)maxlen : 1;
+            }
+            break;
+        case Q_VAL_BLOB:
+            for (uint32_t r = 0; r < nrows; r++) {
+                const q_value_t *v = &rows[r][col];
+                if (v->type == Q_VAL_NULL) continue;
+                if (v->len > maxlen) maxlen = v->len;
+            }
+            if (maxlen > UINT32_MAX) {
+                ora_set_err(err, errlen, "batch blob parameter too large");
+                return Q_ERR_INVAL;
+            }
+            oracle_type = DPI_ORACLE_TYPE_LONG_RAW;
+            size = maxlen > 0 ? (uint32_t)maxlen : 1;
+            break;
+        case Q_VAL_NULL:
+        default:
+            break;
+        }
+
+        if (dpiConn_newVar(os->conn, oracle_type, native_type, nrows, size,
+                           size_is_bytes, 0, NULL, &var, &data) < 0) {
+            ora_copy_dpi_err(err, errlen, os->ctx, NULL);
+            return Q_ERR;
+        }
+        os->vars[col] = var;
+
+        for (uint32_t r = 0; r < nrows; r++) {
+            const q_value_t *v = &rows[r][col];
+
+            if (v->type == Q_VAL_NULL) {
+                data[r].isNull = 1;
+                continue;
+            }
+            data[r].isNull = 0;
+
+            if (v->type == Q_VAL_INT) {
+                data[r].value.asInt64 = v->i64;
+            } else if (v->type == Q_VAL_DOUBLE) {
+                data[r].value.asDouble = v->dbl;
+            } else if (use_lob) {
+                dpiLob *lob = NULL;
+                if (dpiConn_newTempLob(os->conn, DPI_ORACLE_TYPE_CLOB, &lob) < 0 ||
+                    dpiLob_setFromBytes(lob, v->str != NULL ? v->str : "", v->len) < 0 ||
+                    dpiVar_setFromLob(var, r, lob) < 0) {
+                    ora_copy_dpi_err(err, errlen, os->ctx, NULL);
+                    if (lob != NULL) dpiLob_release(lob);
+                    return Q_ERR;
+                }
+                dpiLob_release(lob);
+            } else {
+                if (dpiVar_setFromBytes(var, r,
+                                        v->str != NULL ? v->str : "",
+                                        v->len > UINT32_MAX ? 0 : (uint32_t)v->len) < 0) {
+                    ora_copy_dpi_err(err, errlen, os->ctx, NULL);
+                    return Q_ERR;
+                }
+            }
+        }
+
+        if (dpiStmt_bindByPos(os->stmt, col + 1, var) < 0) {
+            ora_copy_dpi_err(err, errlen, os->ctx, NULL);
+            return Q_ERR;
+        }
+    }
+
+    if (dpiStmt_executeMany(os->stmt, DPI_MODE_EXEC_DEFAULT, nrows) < 0) {
+        ora_copy_dpi_err(err, errlen, os->ctx, NULL);
+        return Q_ERR;
+    }
+    dpiStmt_getRowCount(os->stmt, &count);
+    if (affected != NULL) *affected = count;
+
+    return rc;
+}
+
 /* ---------------- 方言与注册 ---------------- */
 
 static const q_db_ops_t oracle_ops = {
@@ -972,6 +1193,7 @@ static const q_db_ops_t oracle_ops = {
     .stmt_close = ora_stmt_close,
     .stmt_bind  = ora_stmt_bind,
     .stmt_exec  = ora_stmt_exec,
+    .stmt_exec_batch = ora_stmt_exec_batch,
     .res_cols   = ora_res_cols,
     .res_row    = ora_res_row,
     .res_free   = ora_res_free,

@@ -41,7 +41,14 @@ int q_ctx_exec(q_ctx_t *c, const char *id, json_t *params,
 int q_ctx_insert(q_ctx_t *c, const char *id, json_t *params, uint64_t *insert_id,
                  char *err, size_t errlen);
 
-/* 事务：内部走 ThreadLocal 连接，commit/rollback 后自动归还 */
+/*
+ * 批量执行 DML。rows 必须是 JSON 数组，每个元素是一行参数对象。
+ * 所有行必须生成相同 SQL 和相同参数个数；驱动不支持时返回错误。
+ */
+int q_ctx_exec_batch(q_ctx_t *c, const char *id, json_t *rows,
+                     uint64_t *affected, char *err, size_t errlen);
+
+/* 事务：内部走 ThreadLocal 连接；开启后 q_ctx_query/q_ctx_exec 会复用同一连接 */
 q_conn_t *q_ctx_tx(q_ctx_t *c, char *err, size_t errlen);
 
 /* ---------------- 结果集 → struct ---------------- */

@@ -1,27 +1,96 @@
 /*
- * dict-service：只读暴露 DB_VMSADM.S_DICT 字典表。
+ * dict-service —— DB_VMSADM.S_DICT 字典表读写服务。
  *
- * 启动：
+ * ============================================================================
+ * 一、这个文件想演示什么
+ * ============================================================================
+ * 这是一个“生产结构完整”的 qboot HTTP 服务样例。它不是只演示怎么返回 JSON，
+ * 而是把写同类服务时一定会遇到的几件事都串起来了：
+ *
+ *   1.INI 配置 + 环境变量覆盖；
+ *   2.日志初始化 + 优雅退出信号；
+ *   3.注册数据库驱动 + 创建连接池；
+ *   4.加载 XML mapper + 启动期校验 statement，避免运行到一半才发现 SQL 缺失；
+ *   5.HTTP 路由注册、路径参数、查询参数、JSON 请求体解析；
+ *   6.分页查询、条件查询、单条查询；
+ *   7.事务里的 insert / update / delete；
+ *   8.统一响应结构和错误码；
+ *   9.退出时按相反顺序释放资源。
+ *
+ * 以后要写“用户服务 / 订单服务 / 配置服务”，可以先复制这个文件，然后只改：
+ *   - mapper namespace 和 statement id；
+ *   - 请求字段和校验规则；
+ *   - 表名与 SQL（在 XML 里改）；
+ *   - 路由路径。
+ *
+ * ============================================================================
+ * 二、复制开发同类服务时的固定骨架（对应 main 函数）
+ * ============================================================================
+ *   step 1  解析配置文件路径；
+ *   step 2  q_conf_load() 读取配置；
+ *   step 3  q_log_init() 初始化日志，注册 sql 分类日志；
+ *   step 4  signal(SIGINT/SIGTERM) 注册优雅退出；
+ *   step 5  q_db_register_xxx() 注册需要的数据库驱动；
+ *   step 6  q_dbp_new() 创建连接池；
+ *   step 7  q_mapper_load() 加载 XML，并校验所有 statement 都存在；
+ *   step 8  q_http_new() 创建 HTTP server 并注册路由；
+ *   step 9  q_http_run() 阻塞运行；
+ *   step 10 退出后 q_http_free / q_mapper_free / q_dbp_free / q_conf_free /
+ *            q_log_close 按相反顺序释放。
+ *
+ * ============================================================================
+ * 三、接口约定
+ * ============================================================================
+ *   GET    /health
+ *          qboot 内置健康检查，返回 {"status":"up"}。
+ *   GET    /dict/types
+ *          返回所有 DICT_TYPE 去重列表。
+ *   GET    /dict/search?dictType=&dictCode=&label=&status=&offset=&size=
+ *          分页查询；total/offset/size/items 四段结构。
+ *   GET    /dict/:id
+ *          按 ID_NO 查询单条字典；不存在返回 404。
+ *   POST   /dict
+ *          新建字典；ID_NO 从 SEQ_DICT_ID.NEXTVAL 获取，不信任客户端传 id。
+ *   PUT    /dict/:id
+ *          更新整行字典；id 来自路径，其余字段来自 JSON body。
+ *   DELETE /dict/:id
+ *          删除字典；affected=0 时返回 404。
+ *
+ * ============================================================================
+ * 四、统一响应格式
+ * ============================================================================
+ * 所有业务接口都通过 send_json() 输出：
+ *
+ *   {"code":0,"data":...}                 成功
+ *   {"code":400,"msg":"...","data":null}  参数错误
+ *   {"code":500,"msg":"...","data":null}  服务端错误
+ *
+ * 注意：HTTP 状态码（例如 201 / 404）与业务 code 分开设置。
+ *
+ * ============================================================================
+ * 五、运行方式
+ * ============================================================================
  *   ./dict_service conf/dict_service.ini
  *
  * 环境变量优先级高于 ini（qboot/q_conf 自带）：
- *   Q_DB_URL / Q_SERVER_PORT / Q_MAPPER_DIR / Q_LOG_DIR / Q_LOG_LEVEL
- *
- * 接口：
- *   GET /health
- *   GET /dict/types
- *   GET /dict/search?dictType=&dictCode=&label=&status=&offset=&size=
- *   GET /dict/:id
+ *   Q_DB_URL / Q_SERVER_PORT / Q_MAPPER_DIR / Q_LOG_DIR / Q_LOG_LEVEL /
+ *   Q_MAPPER_DEBUG=1 时把生成 SQL 写入 sql 分类日志，便于排障。
  */
 
+/*
+ * qboot 公共头统一命名为 q_xxx.h，安装后平铺在 <prefix>/include 下。
+ * 这里按能力分层引入：配置、数据库、HTTP、日志、XML mapper。
+ */
 #include <q_conf.h>
 #include <q_db.h>
 #include <q_http.h>
 #include <q_log.h>
 #include <q_mapper.h>
 
+/* jansson 负责解析 JSON 请求体、构造 JSON 响应体。 */
 #include <jansson.h>
 
+/* 标准 C 库：ctype 做小写转换，errno 校验 strtoll，signal 注册退出信号。 */
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
@@ -30,56 +99,104 @@
 #include <stdlib.h>
 #include <string.h>
 
+/*
+ * ID_NO 对应 Oracle 的 NUMBER(8)。这里用 99999999 做上限，
+ * 既能覆盖序列范围，也能防止路径参数 / JSON 数字溢出后写入数据库。
+ */
 #define DICT_ID_MAX 99999999LL
 
+/*
+ * 进程级全局对象，全部在 main() 中初始化一次，之后所有 worker 线程共享：
+ *   g_srv    : HTTP server，信号回调需要它来主动停止 epoll 循环；
+ *   g_mapper : 加载后的 XML mapper，线程安全，只读共享；
+ *   g_pool   : 数据库连接池，线程安全；
+ *   g_stop   : 信号标记，仅用于退出日志，真正退出由 q_http_stop() 触发。
+ */
 static volatile sig_atomic_t g_stop = 0;
-static q_http_t    *g_srv = NULL;
-static q_mapper_t  *g_mapper = NULL;
-static q_dbp_t     *g_pool = NULL;
+static q_http_t *g_srv = NULL;
+static q_mapper_t *g_mapper = NULL;
+static q_dbp_t *g_pool = NULL;
 
+/*
+ * 优雅退出处理函数。
+ *
+ * 注意：信号处理函数里只能做 async-signal-safe 的极少量操作。
+ * 这里只置标志位并调用 q_http_stop()，不分配内存、不打日志、不关闭数据库。
+ * 真正的资源回收放在 main() 的 q_http_run() 返回之后。
+ */
 static void on_signal(int sig)
 {
-    if (sig == SIGINT || sig == SIGTERM) {
+    if (sig == SIGINT || sig == SIGTERM)
+    {
         g_stop = 1;
-        if (g_srv != NULL) q_http_stop(g_srv);
+        if (g_srv != NULL)
+            q_http_stop(g_srv);
     }
 }
 
+/*
+ * 每个 HTTP worker 线程拿到的 mapper 上下文。
+ *
+ * 为什么用 __thread：
+ *   - q_ctx_t 内部持有 SQL 参数缓冲、结果集数组和可选的事务连接；
+ *   - 它不是线程安全的，不能跨线程共享；
+ *   - 用线程局部变量可以做到“一线程一 ctx”，零锁竞争。
+ *
+ * Q_MAPPER_DEBUG=1 时打开 SQL 调试，mapper 会把带参数的 SQL 写到 sql 分类日志。
+ * 这是排查“参数没生效 / SQL 条件不对”的第一手段。
+ */
 static q_ctx_t *ctx_for(void)
 {
     static __thread q_ctx_t *t_ctx = NULL;
-    if (t_ctx == NULL) {
+    if (t_ctx == NULL)
+    {
         t_ctx = q_ctx_new(g_mapper, g_pool);
-        if (getenv("Q_MAPPER_DEBUG") != NULL &&
-            strcmp(getenv("Q_MAPPER_DEBUG"), "1") == 0) {
+        if (getenv("Q_MAPPER_DEBUG") != NULL && strcmp(getenv("Q_MAPPER_DEBUG"), "1") == 0)
+        {
             q_ctx_debug(t_ctx, 1);
         }
     }
     return t_ctx;
 }
 
-/* ---------------- 响应 ---------------- */
+/* ---------------- 统一响应 ---------------- */
 
-static int send_json(q_resp_t *resp, int http_code, int code,
-                     json_t *data, const char *msg)
+/*
+ * 所有接口唯一的输出出口。
+ *
+ * 参数含义：
+ *   resp      : qboot 的响应对象，由路由回调传入；
+ *   http_code : HTTP 状态码，例如 200 / 201 / 400 / 404 / 500；
+ *   code      : 业务码，成功固定为 0，失败与 http_code 对齐；
+ *   data      : 业务数据。注意 json_object_set_new 会“接管”引用，
+ *               所以调用方传进来后不要再 json_decref(data)；
+ *   msg       : 错误信息，为空时响应里不会出现 msg 字段。
+ *
+ * JSON_ENSURE_ASCII 保证中文 msg 被转义为 \uXXXX，避免某些客户端乱码。
+ */
+static int send_json(q_resp_t *resp, int http_code, int code, json_t *data, const char *msg)
 {
     json_t *root = json_object();
-    char   *s;
+    char *s;
 
-    if (root == NULL) return q_resp_json(resp, 500, "{\"code\":500,\"msg\":\"oom\"}");
+    /* 极端情况下内存不足，直接写一个硬编码错误串，不再依赖 jansson。 */
+    if (root == NULL)
+        return q_resp_json(resp, 500, "{\"code\":500,\"msg\":\"oom\"}");
     json_object_set_new(root, "code", json_integer(code));
-    if (msg != NULL && *msg != '\0') {
+    if (msg != NULL && *msg != '\0')
+    {
         json_object_set_new(root, "msg", json_string(msg));
     }
     json_object_set_new(root, "data", data != NULL ? data : json_null());
 
     s = json_dumps(root, JSON_COMPACT | JSON_ENSURE_ASCII);
     int rc = q_resp_json(resp, http_code, s != NULL ? s : "{\"code\":500}");
-    free(s);
-    json_decref(root);
+    free(s);                 /* json_dumps 返回的字符串要用 free() 释放。 */
+    json_decref(root);       /* root 持有 data 的引用，decref root 会连带释放 data。 */
     return rc;
 }
 
+/* 错误响应的语法糖：统一 data=null，只带 msg。 */
 static int json_err(q_resp_t *resp, int http_code, int code, const char *msg)
 {
     return send_json(resp, http_code, code, NULL, msg);
@@ -87,74 +204,228 @@ static int json_err(q_resp_t *resp, int http_code, int code, const char *msg)
 
 /* ---------------- 参数校验 ---------------- */
 
+/*
+ * 校验路径参数里的 ID_NO。
+ *
+ * strtoll 的三重检查缺一不可：
+ *   errno != 0       -> 数字溢出；
+ *   *end != '\0'     -> 尾部有垃圾字符，例如 "12abc"；
+ *   v <= 0            -> ID 必须从 1 开始；
+ *   v > DICT_ID_MAX   -> 超过 NUMBER(8) 范围。
+ *
+ * 返回 1 表示合法并写入 *out；返回 0 表示非法，调用方统一回 400。
+ */
 static int parse_id(const char *s, int64_t *out)
 {
-    char   *end = NULL;
+    char *end = NULL;
     long long v;
 
-    if (s == NULL || *s == '\0') return 0;
+    if (s == NULL || *s == '\0')
+        return 0;
     errno = 0;
     v = strtoll(s, &end, 10);
-    if (errno != 0 || end == NULL || *end != '\0') return 0;
-    if (v <= 0 || v > DICT_ID_MAX) return 0;
+    if (errno != 0 || end == NULL || *end != '\0')
+        return 0;
+    if (v <= 0 || v > DICT_ID_MAX)
+        return 0;
     *out = (int64_t)v;
     return 1;
 }
 
+/*
+ * 解析带默认值的整数型查询参数，用于 offset / size / status。
+ *
+ * 参数为空时返回 def，不报错；非空时必须完整匹配整数且落在 [min, max] 内。
+ * 这样 ?size= 和 ?size=20 等价，但 ?size=abc 会被拒绝。
+ */
 static int parse_range(const char *s, int def, int min, int max, int *out)
 {
-    char   *end = NULL;
+    char *end = NULL;
     long long v;
 
-    if (s == NULL || *s == '\0') {
+    if (s == NULL || *s == '\0')
+    {
         *out = def;
         return 1;
     }
     errno = 0;
     v = strtoll(s, &end, 10);
-    if (errno != 0 || end == NULL || *end != '\0') return 0;
-    if (v < min || v > max) return 0;
+    if (errno != 0 || end == NULL || *end != '\0')
+        return 0;
+    if (v < min || v > max)
+        return 0;
     *out = (int)v;
     return 1;
 }
 
 /*
- * q_req_query 返回线程内共享缓冲，下一次调用会覆盖；必须立即复制到本地。
+ * 从 JSON body 里取一个字符串字段。
+ *
+ * max == 0 表示不限制长度（例如 extJson）；
+ * required == 1 时缺失或 null 都算错误；
+ * 只要有一个字段非法，就把 *bad 置 1，调用方最后统一返回 400，
+ * 避免在每个字段后面重复写错误处理。
+ *
+ * 返回的指针指向 jansson 内部字符串，body 释放前一直有效，不要 free。
  */
-static const char *copy_query(q_req_t *req, const char *key,
-                              char *buf, size_t cap, int *overlong)
+static const char *body_str(json_t *o, const char *key, size_t max, int required, int *bad)
 {
-    const char *v = q_req_query(req, key);
-    if (v == NULL) return NULL;
-    if (strlen(v) >= cap) {
+    json_t *v = json_object_get(o, key);
+    const char *s;
+
+    if (v == NULL || json_is_null(v))
+    {
+        if (required) *bad = 1;
+        return NULL;
+    }
+    if (!json_is_string(v))
+    {
+        *bad = 1;
+        return NULL;
+    }
+    s = json_string_value(v);
+    if (max > 0 && strlen(s) > max)
+    {
+        *bad = 1;
+        return NULL;
+    }
+    return s;
+}
+
+/*
+ * 从 JSON body 里取一个整数字段。
+ *
+ * 与 body_str() 共用 *bad 汇总错误。
+ * def 只在“字段缺失且非必填”时生效；字段类型错误时虽然返回 def，
+ * 但 *bad 已置 1，调用方不会真正使用这个默认值。
+ */
+static int body_int(json_t *o, const char *key, int def, int required, int min, int max, int *bad)
+{
+    json_t *v = json_object_get(o, key);
+    json_int_t n;
+
+    if (v == NULL || json_is_null(v))
+    {
+        if (required) *bad = 1;
+        return def;
+    }
+    if (!json_is_integer(v))
+    {
+        *bad = 1;
+        return def;
+    }
+    n = json_integer_value(v);
+    if (n < min || n > max)
+    {
+        *bad = 1;
+        return def;
+    }
+    return (int)n;
+}
+
+/*
+ * 把请求体解析成 JSON 对象。
+ *
+ * json_loadb() 按 q_req_body_len() 读取二进制安全长度，
+ * 不依赖 NUL 结尾；解析失败或顶层不是 object 都直接回 400。
+ * 成功后返回新增引用，调用方负责 json_decref(body)。
+ */
+static json_t *parse_body(q_req_t *req, q_resp_t *resp)
+{
+    json_error_t jerr;
+    json_t *body = json_loadb(q_req_body(req), q_req_body_len(req), 0, &jerr);
+
+    if (body == NULL || !json_is_object(body))
+    {
+        if (body != NULL) json_decref(body);
+        json_err(resp, 400, 400, "invalid json body");
+        return NULL;
+    }
+    return body;
+}
+
+/*
+ * 从 SELECT SEQ_DICT_ID.NEXTVAL 的结果集中取出新 ID。
+ *
+ * q_ctx_query() 统一把结果集转成 JSON 数组，Oracle 列名默认大写，
+ * 但 mapper 有时会被写成小写别名，所以这里两个键都兼容。
+ * ID 必须大于 0，否则视为序列读取失败。
+ */
+static int id_from_rows(json_t *rows, int64_t *id)
+{
+    json_t *v;
+
+    if (!json_is_array(rows) || json_array_size(rows) == 0) return 0;
+    v = json_object_get(json_array_get(rows, 0), "id");
+    if (v == NULL) v = json_object_get(json_array_get(rows, 0), "ID");
+    if (!json_is_number(v)) return 0;
+    *id = (int64_t)json_integer_value(v);
+    return *id > 0;
+}
+
+/*
+ * 通过 q_req_query_len() 拿到 query 值在请求对象里的原始指针和真实长度，
+ * 再立刻复制到调用方提供的栈缓冲。
+ *
+ * 这样做有两个好处：
+ *   1.不依赖 q_req_query() 的线程内静态缓冲，避免多次取值互相覆盖；
+ *   2.即使原始值超过 q_req_query() 的 4096 静态缓冲，也能拿到真实长度，
+ *     并按本接口自己的字段上限（如 64/128）准确拒绝，而不是被静默截断。
+ *
+ * 注意：q_req_query_len() 返回的地址遇到 '&' 不会以 '\0' 结尾，
+ * 所以必须按 len 用 memcpy 复制，不能 strlen()。
+ */
+static const char *copy_query(q_req_t *req, const char *key, char *buf, size_t cap, int *overlong)
+{
+    size_t len = 0;
+    const char *v = q_req_query_len(req, key, &len);
+    if (v == NULL)
+        return NULL;
+    if (len >= cap)
+    {
         *overlong = 1;
         return NULL;
     }
-    snprintf(buf, cap, "%s", v);
+    memcpy(buf, v, len);
+    buf[len] = '\0';
     return buf;
 }
 
 /* ---------------- 结果处理 ---------------- */
 
+/*
+ * 把 Oracle 返回的大写列名统一转成小写。
+ *
+ * mapper 输出 JSON 时保留数据库列名，Oracle 默认是大写（DICT_TYPE）；
+ * 但对外 API 用小写（dict_type）更符合 JSON 习惯。
+ * 这里在每一行上新建一个 lower 对象，只改键名，value 直接复用引用，
+ * 然后用 json_array_set_new() 替换原行。
+ */
 static void normalize_rows(json_t *rows)
 {
     size_t n, i;
 
-    if (!json_is_array(rows)) return;
+    if (!json_is_array(rows))
+        return;
     n = json_array_size(rows);
-    for (i = 0; i < n; i++) {
+    for (i = 0; i < n; i++)
+    {
         json_t *row = json_array_get(rows, i);
         json_t *lower;
         const char *key;
         json_t *val;
 
-        if (!json_is_object(row)) continue;
+        if (!json_is_object(row))
+            continue;
         lower = json_object();
-        if (lower == NULL) continue;
-        json_object_foreach(row, key, val) {
+        if (lower == NULL)
+            continue;
+        json_object_foreach(row, key, val)
+        {
             char buf[128];
             size_t j = 0;
-            for (; key[j] != '\0' && j + 1 < sizeof(buf); j++) {
+            for (; key[j] != '\0' && j + 1 < sizeof(buf); j++)
+            {
                 buf[j] = (char)tolower((unsigned char)key[j]);
             }
             buf[j] = '\0';
@@ -164,42 +435,135 @@ static void normalize_rows(json_t *rows)
     }
 }
 
+/*
+ * 从 COUNT(*) 查询结果里取总数。
+ *
+ * 与 id_from_rows() 一样兼容 total / TOTAL 两种列名。
+ * 查询失败时返回 0，比让整个接口 500 更稳妥——分页数据仍能返回。
+ */
 static json_int_t json_count(const json_t *rows)
 {
     json_t *one;
     json_t *v;
 
-    if (!json_is_array(rows) || json_array_size(rows) == 0) return 0;
+    if (!json_is_array(rows) || json_array_size(rows) == 0)
+        return 0;
     one = json_array_get(rows, 0);
-    if (!json_is_object(one)) return 0;
+    if (!json_is_object(one))
+        return 0;
     v = json_object_get(one, "total");
-    if (v == NULL) v = json_object_get(one, "TOTAL");
+    if (v == NULL)
+        v = json_object_get(one, "TOTAL");
     return json_is_number(v) ? json_integer_value(v) : 0;
+}
+
+/*
+ * 查询结果加工示例：修改字段 -> 写日志 -> 再返回前端。
+ *
+ * 这是写“结果二次处理”时的标准模板：
+ *   1. rows 是 q_ctx_query() 返回的 JSON 数组，每个元素是一行；
+ *   2. normalize_rows() 已经把列名转成小写，所以这里取 "dict_label"；
+ *   3. json_object_set_new() 会替换同名 key，并释放旧值；
+ *   4. 新字符串用 json_string() 包装，jansson 会自己复制并管理内存；
+ *   5. 日志只打关键字段，避免 ext_json 这类大字段把 Q_LOG_LINE_MAX 撑爆。
+ *
+ * 本函数默认不启用；在 h_search() 中通过 Q_DICT_LABEL_PREFIX 环境变量触发，
+ * 这样既保留示例，又不改变默认生产行为。
+ */
+static void decorate_rows(json_t *rows, const char *prefix)
+{
+    size_t i, n;
+
+    if (!json_is_array(rows) || prefix == NULL || *prefix == '\0') return;
+
+    /*
+     * 遍历 rows 数组，对每一行做修改。
+     * 注意：
+     *   1. 遍历时不能修改数组，否则会破坏后续遍历；
+     *   2. 遍历时不能插入新元素，否则会跳过后续元素；
+     *   3. 遍历时不能删除元素，否则会跳过后续元素。
+     */
+    n = json_array_size(rows);
+    for (i = 0; i < n; i++)
+    {
+        /*
+         * 取出当前行，判断是否是 object 类型，
+         * 如果不是 object 类型，则跳过当前行。
+         */
+        json_t *row = json_array_get(rows, i);
+        json_t *v;
+        const char *old;
+        char new_label[256];
+        
+        /*
+         * 如果当前行不是 object 类型，则跳过当前行。
+         */
+        if (!json_is_object(row)) continue;
+        /*
+         * 取出当前行中的 dict_label 字段，
+         * 如果 dict_label 字段不是 string 类型，则跳过当前行。
+         */
+        v = json_object_get(row, "dict_label");
+        
+        /*
+         * 如果 dict_label 字段不是 string 类型，则跳过当前行。
+         */
+        if (!json_is_string(v)) continue;
+
+        /*
+         * 只是读取旧值，不修改原对象；
+         */
+        old = json_string_value(v);
+        snprintf(new_label, sizeof(new_label), "%s%s", prefix, old);
+
+        q_info_cat("dict", "row[%zu] dict_label: %s -> %s", i, old, new_label);
+
+        /*
+         * 把新值设置到当前行中，并释放旧值。
+         */
+        json_object_set_new(row, "dict_label", json_string(new_label));
+    }
 }
 
 /* ---------------- 接口 ---------------- */
 
+/*
+ * GET /dict/:id —— 单条查询模板。
+ *
+ * 标准四步：
+ *   1.解析并校验路径参数；
+ *   2.把参数装进 mapper params；
+ *   3.调用 q_ctx_query(statement id)；
+ *   4.处理空结果并统一响应。
+ *
+ * 注意 json_incref：rows 是一个数组，数组析构会释放里面的行对象。
+ * 我们只返回第一行，所以先 incref 把它的引用计数 +1，
+ * 再 decref(rows) 释放数组，最后 send_json 接管这个引用。
+ */
 static int h_get_by_id(q_req_t *req, q_resp_t *resp, void *ud)
 {
     (void)ud;
     int64_t id = 0;
-    char    err[256] = "";
+    char err[256] = "";
     json_t *params = NULL;
     json_t *rows = NULL;
 
-    if (!parse_id(q_req_param(req, "id"), &id)) {
+    if (!parse_id(q_req_param(req, "id"), &id))
+    {
         return json_err(resp, 400, 400, "invalid id");
     }
 
     params = json_pack("{s:I}", "id", (json_int_t)id);
-    if (q_ctx_query(ctx_for(), "dict.getById", params, &rows, err, sizeof(err)) != Q_OK) {
+    if (q_ctx_query(ctx_for(), "dict.getById", params, &rows, err, sizeof(err)) != Q_OK)
+    {
         json_decref(params);
         return json_err(resp, 500, 500, err);
     }
     json_decref(params);
 
     normalize_rows(rows);
-    if (json_array_size(rows) == 0) {
+    if (json_array_size(rows) == 0)
+    {
         json_decref(rows);
         return json_err(resp, 404, 404, "dict not found");
     }
@@ -211,33 +575,48 @@ static int h_get_by_id(q_req_t *req, q_resp_t *resp, void *ud)
     return rc;
 }
 
+/*
+ * GET /dict/search —— 分页条件查询模板。
+ *
+ * 这里演示了三个很重要的写法：
+ *
+ *   1.所有查询参数先通过 q_req_query_len() 取真实长度，再复制到栈缓冲，
+ *      避免共享缓冲被覆盖，也避免超过 4096 时被静默截断；
+ *   2.同一组 params 同时给 count 和 search 两个 statement 使用，
+ *      mapper 里的 <if> 只会在字段非 null 时生成条件；
+ *   3.size 限制在 1..200，防止客户端一次拉走整张表。
+ *
+ * json_pack 的 "s:o" 表示“把 rows 的所有权交给 data”，
+ * 所以后面不能再单独 json_decref(rows)，否则会重复释放。
+ */
 static int h_search(q_req_t *req, q_resp_t *resp, void *ud)
 {
     (void)ud;
-    char        dt[65], dc[65], lb[129], st[32], off[32], sz[32];
+    char dt[65], dc[65], lb[129], st[32], off[32], sz[32];
     const char *dict_type, *dict_code, *label, *status_s;
-    int         offset = 0, size = 20, status = 0;
-    int         overlong = 0;
-    char        err[256] = "";
-    json_t     *params = NULL;
-    json_t     *count_rows = NULL;
-    json_t     *rows = NULL;
-    json_t     *data = NULL;
+    int offset = 0, size = 20, status = 0;
+    int overlong = 0;
+    char err[256] = "";
+    json_t *params = NULL;
+    json_t *count_rows = NULL;
+    json_t *rows = NULL;
+    json_t *data = NULL;
 
     dict_type = copy_query(req, "dictType", dt, sizeof(dt), &overlong);
     dict_code = copy_query(req, "dictCode", dc, sizeof(dc), &overlong);
-    label     = copy_query(req, "label", lb, sizeof(lb), &overlong);
-    status_s  = copy_query(req, "status", st, sizeof(st), &overlong);
-    if (overlong) return json_err(resp, 400, 400, "filter too long");
+    label = copy_query(req, "label", lb, sizeof(lb), &overlong);
+    status_s = copy_query(req, "status", st, sizeof(st), &overlong);
+    if (overlong)
+        return json_err(resp, 400, 400, "filter too long");
 
     const char *offset_s = copy_query(req, "offset", off, sizeof(off), &overlong);
-    const char *size_s   = copy_query(req, "size", sz, sizeof(sz), &overlong);
-    if (overlong || !parse_range(offset_s, 0, 0, INT_MAX, &offset) ||
-        !parse_range(size_s, 20, 1, 200, &size)) {
+    const char *size_s = copy_query(req, "size", sz, sizeof(sz), &overlong);
+    if (overlong || !parse_range(offset_s, 0, 0, INT_MAX, &offset) || !parse_range(size_s, 20, 1, 200, &size))
+    {
         return json_err(resp, 400, 400, "invalid offset or size");
     }
-    if (status_s != NULL && *status_s != '\0' &&
-        !parse_range(status_s, 1, 0, 99, &status)) {
+    if (status_s != NULL && *status_s != '\0' && !parse_range(status_s, 1, 0, 99, &status))
+    {
         return json_err(resp, 400, 400, "invalid status");
     }
 
@@ -245,17 +624,17 @@ static int h_search(q_req_t *req, q_resp_t *resp, void *ud)
     json_object_set_new(params, "dictType", dict_type ? json_string(dict_type) : json_null());
     json_object_set_new(params, "dictCode", dict_code ? json_string(dict_code) : json_null());
     json_object_set_new(params, "label", label ? json_string(label) : json_null());
-    json_object_set_new(params, "status",
-                        (status_s != NULL && *status_s != '\0') ? json_integer(status)
-                                                                : json_null());
+    json_object_set_new(params, "status", (status_s != NULL && *status_s != '\0') ? json_integer(status) : json_null());
     json_object_set_new(params, "offset", json_integer(offset));
     json_object_set_new(params, "size", json_integer(size));
 
-    if (q_ctx_query(ctx_for(), "dict.count", params, &count_rows, err, sizeof(err)) != Q_OK) {
+    if (q_ctx_query(ctx_for(), "dict.count", params, &count_rows, err, sizeof(err)) != Q_OK)
+    {
         json_decref(params);
         return json_err(resp, 500, 500, err);
     }
-    if (q_ctx_query(ctx_for(), "dict.search", params, &rows, err, sizeof(err)) != Q_OK) {
+    if (q_ctx_query(ctx_for(), "dict.search", params, &rows, err, sizeof(err)) != Q_OK)
+    {
         json_decref(params);
         json_decref(count_rows);
         return json_err(resp, 500, 500, err);
@@ -263,29 +642,46 @@ static int h_search(q_req_t *req, q_resp_t *resp, void *ud)
     json_decref(params);
 
     normalize_rows(rows);
-    data = json_pack("{s:I,s:i,s:i,s:o}",
-                     "total", (json_int_t)json_count(count_rows),
-                     "offset", offset,
-                     "size", size,
+
+    /* 示例：修改查询出来的值，设置 Q_DICT_LABEL_PREFIX 后，先加工并记日志，再组装响应。 */
+    decorate_rows(rows, getenv("Q_DICT_LABEL_PREFIX"));
+
+    /* 组装响应数据*/
+    data = json_pack("{s:I,s:i,s:i,s:o}", "total", (json_int_t)json_count(count_rows), "offset", offset, "size", size,
                      "items", rows);
+
+    /* 释放资源 */
     json_decref(count_rows);
-    if (data == NULL) {
+    if (data == NULL)
+    {
         json_decref(rows);
         return json_err(resp, 500, 500, "build response failed");
     }
+    /* 发送查询结果 */
     return send_json(resp, 200, 0, data, NULL);
 }
 
+/*
+ * GET /dict/types —— 无参数查询模板。
+ *
+ * 虽然这个接口不需要入参，仍然传一个空 json_object() 给 mapper，
+ * 保证所有 statement 的调用方式一致：q_ctx_query(ctx, id, params, &rows, err, errlen)。
+ *
+ * json_array_append(types, v) 会增加 v 的引用计数，
+ * 所以 rows 释放后 types 里的字符串仍然有效。
+ */
 static int h_types(q_req_t *req, q_resp_t *resp, void *ud)
 {
-    (void)ud; (void)req;
-    char    err[256] = "";
+    (void)ud;
+    (void)req;
+    char err[256] = "";
     json_t *params = json_object();
     json_t *rows = NULL;
     json_t *types = json_array();
-    size_t  i, n;
+    size_t i, n;
 
-    if (q_ctx_query(ctx_for(), "dict.types", params, &rows, err, sizeof(err)) != Q_OK) {
+    if (q_ctx_query(ctx_for(), "dict.types", params, &rows, err, sizeof(err)) != Q_OK)
+    {
         json_decref(params);
         json_decref(types);
         return json_err(resp, 500, 500, err);
@@ -294,23 +690,339 @@ static int h_types(q_req_t *req, q_resp_t *resp, void *ud)
 
     normalize_rows(rows);
     n = json_array_size(rows);
-    for (i = 0; i < n; i++) {
+    for (i = 0; i < n; i++)
+    {
         json_t *v = json_object_get(json_array_get(rows, i), "dict_type");
-        if (json_is_string(v)) json_array_append(types, v);
+        if (json_is_string(v))
+            json_array_append(types, v);
     }
     json_decref(rows);
     return send_json(resp, 200, 0, types, NULL);
 }
 
-/* ---------------- 启动 ---------------- */
+/*
+ * POST /dict —— 创建记录模板（写事务的标准写法）。
+ *
+ * 事务生命周期：
+ *   q_ctx_tx()  -> 从连接池拿一条专属连接并开启事务；
+ *   q_ctx_query / q_ctx_exec -> 自动复用这条事务连接；
+ *   q_tx_commit() 或 q_tx_rollback() -> 提交/回滚并把连接归还池。
+ *
+ * 为什么先查序列再 INSERT：
+ *   Oracle 驱动的 affected result 里 insert_id 恒为 0，拿不到序列值；
+ *   先 SELECT SEQ_DICT_ID.NEXTVAL，再把 id 当普通参数写入，
+ *   既能在响应里返回 id，也不依赖数据库自增特性。
+ *
+ * 错误处理统一用 goto fail：
+ *   所有失败路径只负责设置 http_code/code/msg，
+ *   fail 标签统一 rollback，done 标签统一释放 JSON 引用。
+ */
+static int h_create(q_req_t *req, q_resp_t *resp, void *ud)
+{
+    (void)ud;
+    char err[256] = "";
+    json_t *body = NULL, *empty = NULL, *params = NULL, *id_rows = NULL, *data = NULL;
+    q_conn_t *tx = NULL;
+    const char *dict_type, *dict_code, *dict_label, *create_by, *note_msg, *ext_json;
+    int dict_sort, parent_id, is_default, is_status, bad = 0;
+    int64_t id = 0;
+    uint64_t affected = 0;
+    int http_code = 500, code = 500;
+    const char *msg = "internal error";
+    int rc;
 
+    body = parse_body(req, resp);
+    if (body == NULL) return 400;
+
+    /* 必填：字典类型/编码/名称/创建人；parentId 也必填，但允许为 0 表示根节点。 */
+    dict_type = body_str(body, "dictType", 64, 1, &bad);
+    dict_code = body_str(body, "dictCode", 64, 1, &bad);
+    dict_label = body_str(body, "dictLabel", 128, 1, &bad);
+    create_by = body_str(body, "createBy", 32, 1, &bad);
+    note_msg  = body_str(body, "noteMsg", 512, 0, &bad);
+    ext_json  = body_str(body, "extJson", 0, 0, &bad);
+    dict_sort = body_int(body, "dictSort", 0, 0, 0, 99999999, &bad);
+    parent_id = body_int(body, "parentId", 0, 1, 0, DICT_ID_MAX, &bad);
+    is_default = body_int(body, "isDefault", 0, 0, 0, 1, &bad);
+    is_status  = body_int(body, "isStatus", 1, 0, 0, 99, &bad);
+    if (bad)
+    {
+        json_decref(body);
+        return json_err(resp, 400, 400, "invalid payload");
+    }
+
+    /* 开启事务；之后所有 mapper 调用都在同一条连接上执行。 */
+    tx = q_ctx_tx(ctx_for(), err, sizeof(err));
+    if (tx == NULL)
+    {
+        msg = err[0] != '\0' ? err : "begin transaction failed";
+        goto fail;
+    }
+
+    /* 取序列值。nextId 不需要入参，但仍传空对象保持调用形式一致。 */
+    empty = json_object();
+    if (q_ctx_query(ctx_for(), "dict.nextId", empty, &id_rows, err, sizeof(err)) != Q_OK)
+    {
+        msg = err;
+        goto fail;
+    }
+    if (!id_from_rows(id_rows, &id))
+    {
+        msg = "cannot allocate dict id from SEQ_DICT_ID";
+        goto fail;
+    }
+
+    /* 组装 mapper 参数。可选字段用 json_null()，mapper 会绑定成 SQL NULL。 */
+    params = json_object();
+    json_object_set_new(params, "id", json_integer((json_int_t)id));
+    json_object_set_new(params, "dictType", json_string(dict_type));
+    json_object_set_new(params, "dictCode", json_string(dict_code));
+    json_object_set_new(params, "dictLabel", json_string(dict_label));
+    json_object_set_new(params, "dictSort", json_integer(dict_sort));
+    json_object_set_new(params, "parentId", json_integer(parent_id));
+    json_object_set_new(params, "isDefault", json_integer(is_default));
+    json_object_set_new(params, "isStatus", json_integer(is_status));
+    json_object_set_new(params, "createBy", json_string(create_by));
+    json_object_set_new(params, "noteMsg", note_msg != NULL ? json_string(note_msg) : json_null());
+    json_object_set_new(params, "extJson", ext_json != NULL ? json_string(ext_json) : json_null());
+
+    /* 执行 INSERT；affected 必须是 1，否则视为异常并回滚。 */
+    if (q_ctx_exec(ctx_for(), "dict.insert", params, &affected, NULL, err, sizeof(err)) != Q_OK)
+    {
+        msg = err;
+        goto fail;
+    }
+    if (affected != 1)
+    {
+        msg = "insert affected unexpected rows";
+        goto fail;
+    }
+
+    /*
+     * commit 成功后连接已被 q_tx_commit() 归还，必须把 tx 置 NULL，
+     * 否则 fail 标签会对同一连接重复 rollback / put。
+     */
+    if (q_tx_commit(tx) != Q_OK)
+    {
+        tx = NULL;
+        msg = "commit failed";
+        goto fail;
+    }
+    tx = NULL;
+
+    /* 创建成功返回 201，并把数据库生成的 id 告诉调用方。 */
+    data = json_pack("{s:I,s:I}", "id", (json_int_t)id, "affected", (json_int_t)affected);
+    rc = send_json(resp, 201, 0, data, NULL);
+    goto done;
+
+fail:
+    if (tx != NULL) q_tx_rollback(tx);
+    rc = json_err(resp, http_code, code, msg);
+done:
+    if (data != NULL) json_decref(data);
+    if (params != NULL) json_decref(params);
+    if (id_rows != NULL) json_decref(id_rows);
+    if (empty != NULL) json_decref(empty);
+    if (body != NULL) json_decref(body);
+    return rc;
+}
+
+/*
+ * PUT /dict/:id —— 整行更新模板。
+ *
+ * 与创建接口的差别只有两点：
+ *   1.id 来自路径参数，不来自序列；
+ *   2.操作人字段是 modifyBy，SQL 里会写 MODIFY_TIME = SYSDATE。
+ *
+ * 这里采用“整行覆盖”而不是 PATCH：
+ *   客户端必须给出所有可更新字段，未提供的可选字段按 NULL 处理。
+ *   好处是 SQL 稳定、没有复杂的动态 update 分支；
+ *   如果要做 PATCH，可以在 XML 里用 <if> 拼 SET 子句。
+ *
+ * affected == 0 表示记录不存在，此时回滚事务并返回 404。
+ */
+static int h_update(q_req_t *req, q_resp_t *resp, void *ud)
+{
+    (void)ud;
+    int64_t id = 0;
+    char err[256] = "";
+    json_t *body = NULL, *params = NULL, *data = NULL;
+    q_conn_t *tx = NULL;
+    const char *dict_type, *dict_code, *dict_label, *modify_by, *note_msg, *ext_json;
+    int dict_sort, parent_id, is_default, is_status, bad = 0;
+    uint64_t affected = 0;
+    int http_code = 500, code = 500;
+    const char *msg = "internal error";
+    int rc;
+
+    /* id 从 URL 路径取，body 里的任何 id 字段都会被忽略，防止越权改其他行。 */
+    if (!parse_id(q_req_param(req, "id"), &id))
+        return json_err(resp, 400, 400, "invalid id");
+
+    body = parse_body(req, resp);
+    if (body == NULL) return 400;
+
+    dict_type = body_str(body, "dictType", 64, 1, &bad);
+    dict_code = body_str(body, "dictCode", 64, 1, &bad);
+    dict_label = body_str(body, "dictLabel", 128, 1, &bad);
+    modify_by = body_str(body, "modifyBy", 32, 1, &bad);
+    note_msg  = body_str(body, "noteMsg", 512, 0, &bad);
+    ext_json  = body_str(body, "extJson", 0, 0, &bad);
+    dict_sort = body_int(body, "dictSort", 0, 0, 0, 99999999, &bad);
+    parent_id = body_int(body, "parentId", 0, 1, 0, DICT_ID_MAX, &bad);
+    is_default = body_int(body, "isDefault", 0, 0, 0, 1, &bad);
+    is_status  = body_int(body, "isStatus", 1, 0, 0, 99, &bad);
+    if (bad)
+    {
+        json_decref(body);
+        return json_err(resp, 400, 400, "invalid payload");
+    }
+
+    tx = q_ctx_tx(ctx_for(), err, sizeof(err));
+    if (tx == NULL)
+    {
+        msg = err[0] != '\0' ? err : "begin transaction failed";
+        goto fail;
+    }
+
+    /* UPDATE 的 WHERE 只认 id；其余字段全部来自校验后的 body。 */
+    params = json_object();
+    json_object_set_new(params, "id", json_integer((json_int_t)id));
+    json_object_set_new(params, "dictType", json_string(dict_type));
+    json_object_set_new(params, "dictCode", json_string(dict_code));
+    json_object_set_new(params, "dictLabel", json_string(dict_label));
+    json_object_set_new(params, "dictSort", json_integer(dict_sort));
+    json_object_set_new(params, "parentId", json_integer(parent_id));
+    json_object_set_new(params, "isDefault", json_integer(is_default));
+    json_object_set_new(params, "isStatus", json_integer(is_status));
+    json_object_set_new(params, "modifyBy", json_string(modify_by));
+    json_object_set_new(params, "noteMsg", note_msg != NULL ? json_string(note_msg) : json_null());
+    json_object_set_new(params, "extJson", ext_json != NULL ? json_string(ext_json) : json_null());
+
+    if (q_ctx_exec(ctx_for(), "dict.update", params, &affected, NULL, err, sizeof(err)) != Q_OK)
+    {
+        msg = err;
+        goto fail;
+    }
+    if (affected == 0)
+    {
+        http_code = 404;
+        code = 404;
+        msg = "dict not found";
+        goto fail;
+    }
+    if (q_tx_commit(tx) != Q_OK)
+    {
+        tx = NULL;
+        msg = "commit failed";
+        goto fail;
+    }
+    tx = NULL;
+
+    data = json_pack("{s:I,s:I}", "id", (json_int_t)id, "affected", (json_int_t)affected);
+    rc = send_json(resp, 200, 0, data, NULL);
+    goto done;
+
+fail:
+    if (tx != NULL) q_tx_rollback(tx);
+    rc = json_err(resp, http_code, code, msg);
+done:
+    if (data != NULL) json_decref(data);
+    if (params != NULL) json_decref(params);
+    if (body != NULL) json_decref(body);
+    return rc;
+}
+
+/*
+ * DELETE /dict/:id —— 删除模板。
+ *
+ * 这是最简单的写事务：
+ *   校验 id -> 开事务 -> 执行 DELETE -> 判断 affected -> 提交/回滚。
+ *
+ * 仍然使用事务而不是裸 q_ctx_exec()，是为了让“删除 + 后续扩展的审计日志”
+ * 能在将来放进同一个事务里；现在即使只有一条 SQL，也保持统一写法。
+ *
+ * json_pack("{s:I}") 是单字段 params 的快捷写法，
+ * 等价于 json_object() 后再 json_object_set_new("id", ...)。
+ */
+static int h_delete(q_req_t *req, q_resp_t *resp, void *ud)
+{
+    (void)ud;
+    int64_t id = 0;
+    char err[256] = "";
+    json_t *params = NULL, *data = NULL;
+    q_conn_t *tx = NULL;
+    uint64_t affected = 0;
+    int http_code = 500, code = 500;
+    const char *msg = "internal error";
+    int rc;
+
+    if (!parse_id(q_req_param(req, "id"), &id))
+        return json_err(resp, 400, 400, "invalid id");
+
+    tx = q_ctx_tx(ctx_for(), err, sizeof(err));
+    if (tx == NULL)
+    {
+        msg = err[0] != '\0' ? err : "begin transaction failed";
+        goto fail;
+    }
+
+    params = json_pack("{s:I}", "id", (json_int_t)id);
+    if (q_ctx_exec(ctx_for(), "dict.delete", params, &affected, NULL, err, sizeof(err)) != Q_OK)
+    {
+        msg = err;
+        goto fail;
+    }
+    if (affected == 0)
+    {
+        http_code = 404;
+        code = 404;
+        msg = "dict not found";
+        goto fail;
+    }
+    if (q_tx_commit(tx) != Q_OK)
+    {
+        tx = NULL;
+        msg = "commit failed";
+        goto fail;
+    }
+    tx = NULL;
+
+    data = json_pack("{s:I,s:I}", "id", (json_int_t)id, "affected", (json_int_t)affected);
+    rc = send_json(resp, 200, 0, data, NULL);
+    goto done;
+
+fail:
+    if (tx != NULL) q_tx_rollback(tx);
+    rc = json_err(resp, http_code, code, msg);
+done:
+    if (data != NULL) json_decref(data);
+    if (params != NULL) json_decref(params);
+    return rc;
+}
+
+/* ---------------- 启动与资源回收 ---------------- */
+
+/*
+ * 启动期自检：确认 XML mapper 中本服务会用到的 statement 全部存在。
+ *
+ * 为什么不在第一次请求时再报错：
+ *   缺 SQL 是部署配置问题，必须在进程启动时就失败（fail-fast），
+ *   否则线上可能直到某个冷门接口被调用才发现 500。
+ *
+ * 复制开发时，只要新增了 q_ctx_query/q_ctx_exec 的 statement id，
+ * 就要同步加进这个数组。
+ */
 static int require_statements(void)
 {
     static const char *ids[] = {
-        "dict.getById", "dict.search", "dict.count", "dict.types"
+        "dict.getById", "dict.search", "dict.count", "dict.types",
+        "dict.nextId", "dict.insert", "dict.update", "dict.delete"
     };
-    for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
-        if (!q_mapper_has(g_mapper, ids[i])) {
+    for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++)
+    {
+        if (!q_mapper_has(g_mapper, ids[i]))
+        {
             fprintf(stderr, "mapper statement missing: %s\n", ids[i]);
             return 0;
         }
@@ -318,82 +1030,110 @@ static int require_statements(void)
     return 1;
 }
 
+/*
+ * 程序主流程：严格按“配置 -> 日志 -> 信号 -> 驱动 -> 连接池 ->
+ * mapper -> HTTP -> 运行 -> 逆序释放”的顺序组织。
+ *
+ * 这个顺序不是随意的：
+ *   - q_log_init 要尽早，否则后面的 q_info/q_error 无处输出；
+ *   - q_db_register_oracle 必须在 q_dbp_new 之前；
+ *   - q_mapper_load 依赖 g_pool 吗？不依赖，但启动自检要能在 HTTP 开端口前完成；
+ *   - 回收顺序与初始化相反，保证 q_http_run 期间不会提前释放连接池。
+ */
 int main(int argc, char **argv)
 {
+    /* step 1：配置文件路径，命令行优先，默认 conf/dict_service.ini。 */
     const char *cfgpath = (argc > 1) ? argv[1] : "conf/dict_service.ini";
-    q_conf_t   *cf;
+    q_conf_t *cf;
     const char *name;
     const char *dburl;
     const char *mpdir;
-    int         port, io_threads, npool, idle;
-    int         rc;
+    int port, io_threads, npool, idle;
+    int rc;
 
     cf = q_conf_load(cfgpath);
-    if (cf == NULL) {
+    if (cf == NULL)
+    {
         fprintf(stderr, "cannot load config: %s\n", cfgpath);
         return 1;
     }
 
-    name       = q_conf_get(cf, "server", "name", "dict-service");
-    port       = q_conf_get_int(cf, "server", "port", 8085);
+    /* step 2：读取 server 段。环境变量 Q_SERVER_NAME / Q_SERVER_PORT 等会覆盖 ini。 */
+    name = q_conf_get(cf, "server", "name", "dict-service");
+    port = q_conf_get_int(cf, "server", "port", 8085);
     io_threads = q_conf_get_int(cf, "server", "io_threads", 4);
 
+    /* step 3：日志系统。sql 分类单独 64MB、保留 7 份，方便排查 mapper 参数。 */
     q_log_init(q_conf_get(cf, "log", "dir", "logs"), name,
                q_log_level_from_str(q_conf_get(cf, "log", "level", "info")));
     q_log_add_cat("sql", 64 * 1024 * 1024, 7);
+    q_log_add_cat("dict", 64 * 1024 * 1024, 7);
 
-    signal(SIGINT,  on_signal);
+    /* step 4：SIGPIPE 必须忽略，否则客户端断开连接会直接杀掉服务进程。 */
+    signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     signal(SIGPIPE, SIG_IGN);
 
+    /* step 5：注册 Oracle 驱动。重复注册返回 Q_ERR_EXIST 也视为成功。 */
     rc = q_db_register_oracle();
-    if (rc != Q_OK && rc != Q_ERR_EXIST) {
+    if (rc != Q_OK && rc != Q_ERR_EXIST)
+    {
         fprintf(stderr, "register oracle driver failed: %d\n", rc);
         return 1;
     }
 
-    dburl = q_conf_get(cf, "db", "url",
-                       "oracle://db_vmsadm:123456@192.168.19.1:1521/vms3");
+    /* step 6：建连接池。io_threads 同时传给 HTTP 和连接池，方便按 CPU 核数统一调。 */
+    dburl = q_conf_get(cf, "db", "url", "oracle://db_vmsadm:123456@192.168.19.1:1521/vms3");
     npool = q_conf_get_int(cf, "db", "pool", 8);
-    idle  = q_conf_get_int(cf, "db", "idle_secs", 60);
+    idle = q_conf_get_int(cf, "db", "idle_secs", 60);
 
     g_pool = q_dbp_new(dburl, npool, idle, io_threads);
-    if (g_pool == NULL) {
+    if (g_pool == NULL)
+    {
         fprintf(stderr, "cannot create oracle connection pool\n");
         return 1;
     }
     q_info("oracle connection pool ready");
 
+    /* step 7：加载 XML mapper，并做启动期 statement 自检。 */
     mpdir = q_conf_get(cf, "mapper", "dir", "mapper");
     g_mapper = q_mapper_load(mpdir);
-    if (g_mapper == NULL || !require_statements()) {
+    if (g_mapper == NULL || !require_statements())
+    {
         fprintf(stderr, "cannot load mapper from %s\n", mpdir);
         return 1;
     }
     q_info("mapper ready: %d statement(s)", q_mapper_size(g_mapper));
 
+    /* step 8：创建 HTTP server 并注册路由。路由顺序不影响匹配，:id 是路径参数。 */
     g_srv = q_http_new(port, io_threads);
-    if (g_srv == NULL) {
+    if (g_srv == NULL)
+    {
         fprintf(stderr, "cannot create http server\n");
         return 1;
     }
 
     q_http_route_health(g_srv);
-    q_http_route(g_srv, "GET", "/dict/types",  h_types,     NULL);
-    q_http_route(g_srv, "GET", "/dict/search", h_search,    NULL);
-    q_http_route(g_srv, "GET", "/dict/:id",    h_get_by_id, NULL);
+    q_http_route(g_srv, "GET", "/dict/types", h_types, NULL);
+    q_http_route(g_srv, "GET", "/dict/search", h_search, NULL);
+    q_http_route(g_srv, "GET", "/dict/:id", h_get_by_id, NULL);
+    q_http_route(g_srv, "POST", "/dict", h_create, NULL);
+    q_http_route(g_srv, "PUT", "/dict/:id", h_update, NULL);
+    q_http_route(g_srv, "DELETE", "/dict/:id", h_delete, NULL);
 
+    /* step 9：阻塞运行。收到 SIGINT/SIGTERM 后 on_signal 会调用 q_http_stop。 */
     q_info("%s listening on %d (io_threads=%d)", name, port, io_threads);
     printf("%s listening on %d\n", name, port);
 
     q_http_run(g_srv);
 
+    /* step 10：逆序释放。注意 cf 最后释放，因为前面的日志初始化借用了里面的配置值。 */
     q_info("shutting down");
     q_http_free(g_srv);
     q_mapper_free(g_mapper);
     q_dbp_free(g_pool);
     q_conf_free(cf);
     q_log_close();
-    (void)g_stop;
+    (void)g_stop;   /* 只用于消除编译告警，不影响退出流程。 */
     return 0;
 }

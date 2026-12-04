@@ -279,6 +279,25 @@ int main(int argc, char **argv)
         json_decref(p);
     }
 
+    /* ---------------- 8b. q_ctx_exec_batch ---------------- */
+    printf("\n== 8b. 批量执行接口 ==\n");
+    {
+        qmock_reset();
+        qmock_affected(1);
+
+        json_t *rows = json_array();
+        json_array_append_new(rows, J("{\"name\":\"b1\",\"age\":20,\"balance\":1.0,\"status\":1}"));
+        json_array_append_new(rows, J("{\"name\":\"b2\",\"age\":21,\"balance\":2.0,\"status\":1}"));
+        json_array_append_new(rows, J("{\"name\":\"b3\",\"age\":22,\"balance\":3.0,\"status\":1}"));
+
+        uint64_t aff = 0;
+        int rc = q_ctx_exec_batch(c, "user.insert", rows, &aff, err, sizeof(err));
+        CHECK(rc == Q_OK, "batch rc=%d%s%s", rc, rc ? " err=" : "", rc ? err : "");
+        CHECK(aff == 3, "batch affected=%llu (expect 3)", (unsigned long long)aff);
+        CHECK(qmock_exec_count() == 3, "batch exec_count=%d (expect 3)", qmock_exec_count());
+        json_decref(rows);
+    }
+
     /* ---------------- 9. 语句缓存：同一 SQL 只 prepare 一次 ---------------- */
     printf("\n== 9. 语句缓存 ==\n");
     {
