@@ -13,6 +13,13 @@
 | POST | `/dict` | 新建字典，`ID_NO` 取自 `SEQ_DICT_ID.NEXTVAL` |
 | PUT | `/dict/:id` | 更新字典 |
 | DELETE | `/dict/:id` | 删除字典 |
+| POST | `/dict/array/fetch` | 单条件大结果集查询，支持 `offset/size` 分页，演示 Oracle 数组提取（5000 行/批） |
+| POST | `/dict/batch/query` | 按 ID 数组批量查询 |
+| POST | `/dict/batch/insert` | 数组绑定批量插入，ID 从 `SEQ_DICT_ID` 一次预取 |
+| PUT | `/dict/batch` | 数组绑定批量更新 |
+| DELETE | `/dict/batch` | 数组绑定批量删除 |
+
+批量接口单次最多 5000 行。Oracle/达梦的 DML 批量操作走真实数组绑定；`SELECT` 不支持数组绑定执行，批量查询通过 `<foreach>` 展开成 `IN (?,?,...)`。
 
 响应统一为：
 
@@ -43,6 +50,66 @@
 
 ```json
 {"code":0,"data":{"id":1020,"affected":1}}
+```
+
+## 批量接口示例
+
+数组提取查询（支持分页，每页最多 5000 行）：
+
+```sh
+# 第一页
+curl -X POST -H 'Content-Type: application/json' \
+  -d '{"dictType":"GENDER","status":1,"offset":0,"size":5000}' \
+  http://127.0.0.1:8085/dict/array/fetch
+
+# 第二页：超过第一页 5000 行时继续取
+curl -X POST -H 'Content-Type: application/json' \
+  -d '{"dictType":"GENDER","status":1,"offset":5000,"size":5000}' \
+  http://127.0.0.1:8085/dict/array/fetch
+```
+
+返回字段包括 `total`、`offset`、`size`、`hasMore` 和 `items`。  
+这个接口走 Oracle 驱动层 `ORA_FETCH_ARRAY=5000`，一次从数据库拉取多行，减少 SELECT 的网络往返次数。它是“数组提取”，不是 DML 数组绑定。
+
+批量查询：
+
+```sh
+curl -X POST -H 'Content-Type: application/json' \
+  -d '[101,102,103]' \
+  http://127.0.0.1:8085/dict/batch/query
+```
+
+批量插入（请求体是对象数组）：
+
+```sh
+curl -X POST -H 'Content-Type: application/json' \
+  -d '[
+    {"dictType":"GENDER","dictCode":"B1","dictLabel":"批量1","dictSort":1,"parentId":0,"isStatus":1,"createBy":"qboot"},
+    {"dictType":"GENDER","dictCode":"B2","dictLabel":"批量2","dictSort":2,"parentId":0,"isStatus":1,"createBy":"qboot"}
+  ]' \
+  http://127.0.0.1:8085/dict/batch/insert
+```
+
+返回：
+
+```json
+{"code":0,"data":{"ids":[1019,1020],"affected":2}}
+```
+
+批量更新：每个对象必须带 `id`，操作人字段是 `modifyBy`。
+
+```sh
+curl -X PUT -H 'Content-Type: application/json' \
+  -d '[{"id":1019,"dictType":"GENDER","dictCode":"B1","dictLabel":"已更新","dictSort":1,"parentId":0,"isStatus":1,"modifyBy":"qboot"}]' \
+  http://127.0.0.1:8085/dict/batch
+```
+
+批量删除：
+
+```sh
+curl -X DELETE -H 'Content-Type: application/json' \
+  -d '[1019,1020]' \
+  http://127.0.0.1:8085/dict/batch
 ```
 
 ## 构建

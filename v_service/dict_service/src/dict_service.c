@@ -56,6 +56,23 @@
  *   DELETE /dict/:id
  *          删除字典；affected=0 时返回 404。
  *
+ * 批量数组接口（单次最多 5000 行）：
+ *   POST   /dict/batch/query
+ *          请求体是 ID 数组，用 XML <foreach> 展开 IN (?,?,...)，返回匹配行。
+ *   POST   /dict/array/fetch
+ *          按一个查询条件返回几千行，支持 offset/size 分页；
+ *          Oracle 驱动用 ORA_FETCH_ARRAY=5000 做数组提取，
+ *          显著减少 SELECT 的网络往返次数。
+ *   POST   /dict/batch/insert
+ *          请求体是字典对象数组，ID_NO 一次性从 SEQ_DICT_ID 预取后数组绑定插入。
+ *   PUT    /dict/batch
+ *          请求体是字典对象数组，每项必须带 id，数组绑定更新。
+ *   DELETE /dict/batch
+ *          请求体是 ID 数组，数组绑定删除。
+ *
+ * 注意：Oracle/达梦的底层数组绑定只适用于 DML；批量查询使用 IN 列表展开，
+ * 因为 dpiStmt_executeMany() 不支持 SELECT。
+ *
  * ============================================================================
  * 四、统一响应格式
  * ============================================================================
@@ -104,6 +121,9 @@
  * 既能覆盖序列范围，也能防止路径参数 / JSON 数字溢出后写入数据库。
  */
 #define DICT_ID_MAX 99999999LL
+
+/* 与 mapper 层 Q_BATCH_MAX_ROWS 对齐：单次批量操作最多 5000 行。 */
+#define DICT_BATCH_MAX 5000
 
 /*
  * 进程级全局对象，全部在 main() 中初始化一次，之后所有 worker 线程共享：
@@ -342,6 +362,155 @@ static json_t *parse_body(q_req_t *req, q_resp_t *resp)
         return NULL;
     }
     return body;
+}
+
+/*
+ * 批量接口请求体必须是 JSON 数组。
+ * 数组顶层直接代表多行数据，例如 [1,2,3] 或 [{...},{...}]。
+ */
+static json_t *parse_body_array(q_req_t *req, q_resp_t *resp)
+{
+    json_error_t jerr;
+    json_t *body = json_loadb(q_req_body(req), q_req_body_len(req), 0, &jerr);
+
+    if (body == NULL || !json_is_array(body))
+    {
+        if (body != NULL) json_decref(body);
+        json_err(resp, 400, 400, "json array required");
+        return NULL;
+    }
+    if (json_array_size(body) == 0 || json_array_size(body) > DICT_BATCH_MAX)
+    {
+        json_decref(body);
+        json_err(resp, 400, 400, "batch rows must be between 1 and 5000");
+        return NULL;
+    }
+    return body;
+}
+
+/*
+ * JSON 数字形式的 ID 校验。
+ * 只接受正整数，且不超过 NUMBER(8) 上限。
+ */
+static int parse_json_id(json_t *v, int64_t *out)
+{
+    json_int_t n;
+
+    if (!json_is_integer(v)) return 0;
+    n = json_integer_value(v);
+    if (n <= 0 || n > DICT_ID_MAX) return 0;
+    *out = (int64_t)n;
+    return 1;
+}
+
+/*
+ * 从 nextIds 查询结果中按行取序列值。
+ * Oracle 列名是大写 ID，mapper 中也可能写成小写 id，所以两个都兼容。
+ */
+static int id_from_row_at(json_t *rows, size_t idx, int64_t *id)
+{
+    json_t *row;
+    json_t *v;
+
+    if (!json_is_array(rows) || idx >= json_array_size(rows)) return 0;
+    row = json_array_get(rows, idx);
+    if (!json_is_object(row)) return 0;
+    v = json_object_get(row, "id");
+    if (v == NULL) v = json_object_get(row, "ID");
+    if (!json_is_integer(v)) return 0;
+    return parse_json_id(v, id);
+}
+
+/*
+ * 把 ID 数组转成 q_ctx_exec_batch() 需要的 params 行数组。
+ *
+ * 输入： [1,2,3]
+ * 输出： [{"id":1},{"id":2},{"id":3}]
+ */
+static json_t *ids_to_rows(json_t *ids, int *bad)
+{
+    json_t *rows = json_array();
+    size_t i, n;
+
+    if (rows == NULL) return NULL;
+    n = json_array_size(ids);
+    for (i = 0; i < n; i++)
+    {
+        int64_t id = 0;
+        if (!parse_json_id(json_array_get(ids, i), &id))
+        {
+            *bad = 1;
+            json_decref(rows);
+            return NULL;
+        }
+        json_array_append_new(rows, json_pack("{s:I}", "id", (json_int_t)id));
+    }
+    return rows;
+}
+
+/*
+ * 构造一行完整的字典写入参数。
+ *
+ * is_update=0：用于批量插入，id 由序列预分配后传入；
+ * is_update=1：用于批量更新，id 必须从输入对象的 "id" 字段读取。
+ *
+ * 失败时通过 *bad 汇总，调用方统一返回 400。
+ */
+static json_t *build_batch_row(json_t *in, int64_t gen_id, int is_update, int *bad)
+{
+    const char *dict_type;
+    const char *dict_code;
+    const char *dict_label;
+    const char *actor;
+    const char *note_msg;
+    const char *ext_json;
+    int dict_sort;
+    int parent_id;
+    int is_default;
+    int is_status;
+    int64_t id = gen_id;
+    json_t *row;
+
+    if (!json_is_object(in))
+    {
+        *bad = 1;
+        return NULL;
+    }
+
+    dict_type = body_str(in, "dictType", 64, 1, bad);
+    dict_code = body_str(in, "dictCode", 64, 1, bad);
+    dict_label = body_str(in, "dictLabel", 128, 1, bad);
+    actor = body_str(in, is_update ? "modifyBy" : "createBy", 32, 1, bad);
+    note_msg = body_str(in, "noteMsg", 512, 0, bad);
+    ext_json = body_str(in, "extJson", 0, 0, bad);
+    dict_sort = body_int(in, "dictSort", 0, 0, 0, 99999999, bad);
+    parent_id = body_int(in, "parentId", 0, 1, 0, DICT_ID_MAX, bad);
+    is_default = body_int(in, "isDefault", 0, 0, 0, 1, bad);
+    is_status = body_int(in, "isStatus", 1, 0, 0, 99, bad);
+
+    if (is_update)
+    {
+        int v = body_int(in, "id", 0, 1, 1, DICT_ID_MAX, bad);
+        id = (int64_t)v;
+    }
+
+    if (*bad) return NULL;
+
+    row = json_object();
+    if (row == NULL) return NULL;
+
+    json_object_set_new(row, "id", json_integer((json_int_t)id));
+    json_object_set_new(row, "dictType", json_string(dict_type));
+    json_object_set_new(row, "dictCode", json_string(dict_code));
+    json_object_set_new(row, "dictLabel", json_string(dict_label));
+    json_object_set_new(row, "dictSort", json_integer(dict_sort));
+    json_object_set_new(row, "parentId", json_integer(parent_id));
+    json_object_set_new(row, "isDefault", json_integer(is_default));
+    json_object_set_new(row, "isStatus", json_integer(is_status));
+    json_object_set_new(row, is_update ? "modifyBy" : "createBy", json_string(actor));
+    json_object_set_new(row, "noteMsg", note_msg != NULL ? json_string(note_msg) : json_null());
+    json_object_set_new(row, "extJson", ext_json != NULL ? json_string(ext_json) : json_null());
+    return row;
 }
 
 /*
@@ -1001,6 +1170,427 @@ done:
     return rc;
 }
 
+/*
+ * POST /dict/batch/query —— 按 ID 数组批量查询。
+ *
+ * 注意：这不是 DML 数组绑定。Oracle/达梦的数组绑定接口不支持 SELECT，
+ * 所以这里通过 mapper 的 <foreach> 把 ID 数组展开成 IN (?,?,?)。
+ * 这是跨数据库最稳妥的批量查询方式。
+ */
+static int h_batch_query(q_req_t *req, q_resp_t *resp, void *ud)
+{
+    (void)ud;
+    char err[256] = "";
+    json_t *ids = NULL, *params = NULL, *rows = NULL, *data = NULL;
+    int rc;
+
+    ids = parse_body_array(req, resp);
+    if (ids == NULL) return 400;
+
+    params = json_object();
+    json_object_set(params, "ids", ids);
+
+    if (q_ctx_query(ctx_for(), "dict.batchQuery", params, &rows, err, sizeof(err)) != Q_OK)
+    {
+        json_decref(params);
+        json_decref(ids);
+        return json_err(resp, 500, 500, err);
+    }
+    json_decref(params);
+    json_decref(ids);
+    params = NULL;
+    ids = NULL;
+
+    normalize_rows(rows);
+    data = json_object();
+    json_object_set_new(data, "total", json_integer((json_int_t)json_array_size(rows)));
+    json_object_set_new(data, "items", rows);
+    rows = NULL;
+
+    rc = send_json(resp, 200, 0, data, NULL);
+    json_decref(data);
+    return rc;
+}
+
+/*
+ * 数组提取查询函数。
+ *
+ * 这里只是一层很薄的封装，意义是把“批量提取”业务语义固定下来：
+ *   - statement id 固定为 dict.arrayFetch；
+ *   - 支持 offset/size 分页，每页最多 5000 行；
+ *   - 由 Oracle 驱动的 ORA_FETCH_ARRAY=5000 负责一次拉取多行。
+ *
+ * q_ctx_query() 内部仍然逐行把结果转成 JSON，但 ODPI-C 已经在驱动层
+ * 按 5000 行一批从 Oracle 取数，网络往返次数大幅减少。
+ */
+static int dict_array_fetch(q_ctx_t *ctx, json_t *params,
+                            json_t **out_rows, char *err, size_t errlen)
+{
+    return q_ctx_query(ctx, "dict.arrayFetch", params, out_rows, err, errlen);
+}
+
+/* 数组提取查询的总数统计，使用与 arrayFetch 完全相同的查询条件。 */
+static int dict_array_fetch_count(q_ctx_t *ctx, json_t *params,
+                                  json_t **out_rows, char *err, size_t errlen)
+{
+    return q_ctx_query(ctx, "dict.arrayFetchCount", params, out_rows, err, errlen);
+}
+
+/*
+ * POST /dict/array/fetch —— 单条件大结果集数组提取查询，支持分页。
+ *
+ * 请求体：
+ *   {"dictType":"GENDER","status":1,"offset":0,"size":5000}
+ *
+ * 所有条件都是可选的：
+ *   offset 默认 0；
+ *   size 默认 5000，最大 5000。
+ *
+ * 超过 5000 行时，调用方用 offset 多次请求，底层仍按数组提取方式取数。
+ */
+static int h_array_fetch(q_req_t *req, q_resp_t *resp, void *ud)
+{
+    (void)ud;
+    char err[256] = "";
+    json_t *body = NULL, *params = NULL, *rows = NULL, *count_rows = NULL, *data = NULL;
+    json_t *status_v;
+    const char *dict_type;
+    const char *dict_code;
+    const char *label;
+    int status = 0;
+    int offset = 0;
+    int size = DICT_BATCH_MAX;
+    json_int_t total = 0;
+    int bad = 0;
+    int rc;
+
+    body = parse_body(req, resp);
+    if (body == NULL) return 400;
+
+    dict_type = body_str(body, "dictType", 64, 0, &bad);
+    dict_code = body_str(body, "dictCode", 64, 0, &bad);
+    label = body_str(body, "label", 128, 0, &bad);
+    status_v = json_object_get(body, "status");
+    status = body_int(body, "status", 0, 0, 0, 99, &bad);
+    offset = body_int(body, "offset", 0, 0, 0, INT_MAX, &bad);
+    size = body_int(body, "size", DICT_BATCH_MAX, 0, 1, DICT_BATCH_MAX, &bad);
+    if (bad)
+    {
+        json_decref(body);
+        return json_err(resp, 400, 400, "invalid fetch condition");
+    }
+
+    params = json_object();
+    json_object_set_new(params, "dictType", dict_type != NULL ? json_string(dict_type) : json_null());
+    json_object_set_new(params, "dictCode", dict_code != NULL ? json_string(dict_code) : json_null());
+    json_object_set_new(params, "label", label != NULL ? json_string(label) : json_null());
+    json_object_set_new(params, "status",
+                        status_v != NULL && !json_is_null(status_v)
+                            ? json_integer(status)
+                            : json_null());
+    json_object_set_new(params, "offset", json_integer(offset));
+    json_object_set_new(params, "size", json_integer(size));
+    json_decref(body);
+    body = NULL;
+
+    if (dict_array_fetch_count(ctx_for(), params, &count_rows, err, sizeof(err)) != Q_OK)
+    {
+        json_decref(params);
+        return json_err(resp, 500, 500, err);
+    }
+    if (dict_array_fetch(ctx_for(), params, &rows, err, sizeof(err)) != Q_OK)
+    {
+        json_decref(count_rows);
+        json_decref(params);
+        return json_err(resp, 500, 500, err);
+    }
+    json_decref(params);
+    params = NULL;
+
+    normalize_rows(rows);
+    total = json_count(count_rows);
+    q_info_cat("sql", "array fetch rows=%zu offset=%d size=%d total=%lld",
+               json_array_size(rows), offset, size, (long long)total);
+
+    data = json_object();
+    json_object_set_new(data, "total", json_integer(total));
+    json_object_set_new(data, "offset", json_integer(offset));
+    json_object_set_new(data, "size", json_integer(size));
+    json_object_set_new(data, "limit", json_integer(size));
+    json_object_set_new(data, "hasMore",
+                        json_boolean((json_int_t)offset + (json_int_t)json_array_size(rows) < total));
+    json_object_set_new(data, "items", rows);
+    rows = NULL;
+    json_decref(count_rows);
+    count_rows = NULL;
+
+    rc = send_json(resp, 200, 0, data, NULL);
+    json_decref(data);
+    return rc;
+}
+
+/*
+ * POST /dict/batch/insert —— 数组绑定批量插入。
+ *
+ * 先从 SEQ_DICT_ID 一次性取 n 个 ID，再构造 n 行 params，
+ * 最后调用 q_ctx_exec_batch() 数组绑定插入。
+ * Oracle 下底层是 dpiStmt_executeMany()，网络往返从 n 次降为 1 次。
+ */
+static int h_batch_insert(q_req_t *req, q_resp_t *resp, void *ud)
+{
+    (void)ud;
+    char err[256] = "";
+    char msgbuf[128] = "";
+    json_t *input = NULL, *id_params = NULL, *id_rows = NULL;
+    json_t *rows = NULL, *ids_out = NULL, *data = NULL;
+    q_conn_t *tx = NULL;
+    uint64_t affected = 0;
+    size_t n, i;
+    int bad = 0;
+    int http_code = 500, code = 500;
+    const char *msg = "internal error";
+    int rc;
+
+    input = parse_body_array(req, resp);
+    if (input == NULL) return 400;
+    n = json_array_size(input);
+
+    tx = q_ctx_tx(ctx_for(), err, sizeof(err));
+    if (tx == NULL)
+    {
+        msg = err[0] != '\0' ? err : "begin transaction failed";
+        goto fail;
+    }
+
+    id_params = json_pack("{s:i}", "count", (int)n);
+    if (q_ctx_query(ctx_for(), "dict.nextIds", id_params, &id_rows, err, sizeof(err)) != Q_OK)
+    {
+        msg = err;
+        goto fail;
+    }
+    if (json_array_size(id_rows) != n)
+    {
+        msg = "sequence did not allocate enough ids";
+        goto fail;
+    }
+
+    rows = json_array();
+    ids_out = json_array();
+    if (rows == NULL || ids_out == NULL)
+    {
+        msg = "out of memory";
+        goto fail;
+    }
+
+    for (i = 0; i < n; i++)
+    {
+        int64_t id = 0;
+        json_t *row;
+
+        if (!id_from_row_at(id_rows, i, &id))
+        {
+            msg = "invalid sequence id";
+            goto fail;
+        }
+        row = build_batch_row(json_array_get(input, i), id, 0, &bad);
+        if (row == NULL)
+        {
+            snprintf(msgbuf, sizeof(msgbuf), "invalid payload at row %zu", i);
+            http_code = 400;
+            code = 400;
+            msg = msgbuf;
+            goto fail;
+        }
+        json_array_append_new(rows, row);
+        json_array_append_new(ids_out, json_integer((json_int_t)id));
+    }
+
+    if (q_ctx_exec_batch(ctx_for(), "dict.batchInsert", rows, &affected, err, sizeof(err)) != Q_OK)
+    {
+        msg = err;
+        goto fail;
+    }
+    if (affected != (uint64_t)n)
+    {
+        msg = "batch insert affected unexpected rows";
+        goto fail;
+    }
+    if (q_tx_commit(tx) != Q_OK)
+    {
+        tx = NULL;
+        msg = "commit failed";
+        goto fail;
+    }
+    tx = NULL;
+
+    data = json_object();
+    json_object_set_new(data, "ids", ids_out);
+    ids_out = NULL;
+    json_object_set_new(data, "affected", json_integer((json_int_t)affected));
+    rc = send_json(resp, 201, 0, data, NULL);
+    goto done;
+
+fail:
+    if (tx != NULL) q_tx_rollback(tx);
+    rc = json_err(resp, http_code, code, msg);
+done:
+    if (data != NULL) json_decref(data);
+    if (ids_out != NULL) json_decref(ids_out);
+    if (rows != NULL) json_decref(rows);
+    if (id_rows != NULL) json_decref(id_rows);
+    if (id_params != NULL) json_decref(id_params);
+    if (input != NULL) json_decref(input);
+    return rc;
+}
+
+/*
+ * PUT /dict/batch —— 数组绑定批量更新。
+ *
+ * 请求体每个对象都必须带 id。所有行生成同一条 UPDATE SQL，
+ * 才能使用 q_ctx_exec_batch() 的数组绑定语义。
+ */
+static int h_batch_update(q_req_t *req, q_resp_t *resp, void *ud)
+{
+    (void)ud;
+    char err[256] = "";
+    char msgbuf[128] = "";
+    json_t *input = NULL, *rows = NULL, *data = NULL;
+    q_conn_t *tx = NULL;
+    uint64_t affected = 0;
+    size_t n, i;
+    int bad = 0;
+    int http_code = 500, code = 500;
+    const char *msg = "internal error";
+    int rc;
+
+    input = parse_body_array(req, resp);
+    if (input == NULL) return 400;
+    n = json_array_size(input);
+
+    rows = json_array();
+    if (rows == NULL) return json_err(resp, 500, 500, "out of memory");
+
+    for (i = 0; i < n; i++)
+    {
+        json_t *row = build_batch_row(json_array_get(input, i), 0, 1, &bad);
+        if (row == NULL)
+        {
+            snprintf(msgbuf, sizeof(msgbuf), "invalid payload at row %zu", i);
+            json_decref(rows);
+            json_decref(input);
+            return json_err(resp, 400, 400, msgbuf);
+        }
+        json_array_append_new(rows, row);
+    }
+
+    tx = q_ctx_tx(ctx_for(), err, sizeof(err));
+    if (tx == NULL)
+    {
+        msg = err[0] != '\0' ? err : "begin transaction failed";
+        goto fail;
+    }
+    if (q_ctx_exec_batch(ctx_for(), "dict.batchUpdate", rows, &affected, err, sizeof(err)) != Q_OK)
+    {
+        msg = err;
+        goto fail;
+    }
+    if (affected != (uint64_t)n)
+    {
+        http_code = 404;
+        code = 404;
+        msg = "some dict rows not found";
+        goto fail;
+    }
+    if (q_tx_commit(tx) != Q_OK)
+    {
+        tx = NULL;
+        msg = "commit failed";
+        goto fail;
+    }
+    tx = NULL;
+
+    data = json_pack("{s:I}", "affected", (json_int_t)affected);
+    rc = send_json(resp, 200, 0, data, NULL);
+    goto done;
+
+fail:
+    if (tx != NULL) q_tx_rollback(tx);
+    rc = json_err(resp, http_code, code, msg);
+done:
+    if (data != NULL) json_decref(data);
+    if (rows != NULL) json_decref(rows);
+    if (input != NULL) json_decref(input);
+    return rc;
+}
+
+/*
+ * DELETE /dict/batch —— 数组绑定批量删除。
+ *
+ * 请求体是 ID 数组，例如 [101,102,103]。
+ * 先转成 [{"id":101},...]，再调用 q_ctx_exec_batch()。
+ */
+static int h_batch_delete(q_req_t *req, q_resp_t *resp, void *ud)
+{
+    (void)ud;
+    char err[256] = "";
+    json_t *ids = NULL, *rows = NULL, *data = NULL;
+    q_conn_t *tx = NULL;
+    uint64_t affected = 0;
+    int bad = 0;
+    int http_code = 500, code = 500;
+    const char *msg = "internal error";
+    int rc;
+
+    ids = parse_body_array(req, resp);
+    if (ids == NULL) return 400;
+
+    rows = ids_to_rows(ids, &bad);
+    if (rows == NULL || bad)
+    {
+        json_decref(ids);
+        return json_err(resp, 400, 400, "invalid id array");
+    }
+
+    tx = q_ctx_tx(ctx_for(), err, sizeof(err));
+    if (tx == NULL)
+    {
+        msg = err[0] != '\0' ? err : "begin transaction failed";
+        goto fail;
+    }
+    if (q_ctx_exec_batch(ctx_for(), "dict.batchDelete", rows, &affected, err, sizeof(err)) != Q_OK)
+    {
+        msg = err;
+        goto fail;
+    }
+    if (affected != (uint64_t)json_array_size(ids))
+    {
+        http_code = 404;
+        code = 404;
+        msg = "some dict rows not found";
+        goto fail;
+    }
+    if (q_tx_commit(tx) != Q_OK)
+    {
+        tx = NULL;
+        msg = "commit failed";
+        goto fail;
+    }
+    tx = NULL;
+
+    data = json_pack("{s:I}", "affected", (json_int_t)affected);
+    rc = send_json(resp, 200, 0, data, NULL);
+    goto done;
+
+fail:
+    if (tx != NULL) q_tx_rollback(tx);
+    rc = json_err(resp, http_code, code, msg);
+done:
+    if (data != NULL) json_decref(data);
+    if (rows != NULL) json_decref(rows);
+    if (ids != NULL) json_decref(ids);
+    return rc;
+}
+
 /* ---------------- 启动与资源回收 ---------------- */
 
 /*
@@ -1017,7 +1607,10 @@ static int require_statements(void)
 {
     static const char *ids[] = {
         "dict.getById", "dict.search", "dict.count", "dict.types",
-        "dict.nextId", "dict.insert", "dict.update", "dict.delete"
+        "dict.nextId", "dict.insert", "dict.update", "dict.delete",
+        "dict.arrayFetch", "dict.arrayFetchCount",
+        "dict.batchQuery", "dict.nextIds", "dict.batchInsert",
+        "dict.batchUpdate", "dict.batchDelete"
     };
     for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++)
     {
@@ -1105,7 +1698,7 @@ int main(int argc, char **argv)
     }
     q_info("mapper ready: %d statement(s)", q_mapper_size(g_mapper));
 
-    /* step 8：创建 HTTP server 并注册路由。路由顺序不影响匹配，:id 是路径参数。 */
+    /* step 8：创建 HTTP server 并注册路由。静态路由在前，:id 路径参数在后。 */
     g_srv = q_http_new(port, io_threads);
     if (g_srv == NULL)
     {
@@ -1116,6 +1709,18 @@ int main(int argc, char **argv)
     q_http_route_health(g_srv);
     q_http_route(g_srv, "GET", "/dict/types", h_types, NULL);
     q_http_route(g_srv, "GET", "/dict/search", h_search, NULL);
+
+    /*
+     * 静态批量路由必须先于 /dict/:id 注册。
+     * qboot 的路由按注册顺序匹配；如果先注册 PUT /dict/:id，
+     * 那么 PUT /dict/batch 会被当成 id="batch" 并返回 400。
+     */
+    q_http_route(g_srv, "POST", "/dict/array/fetch", h_array_fetch, NULL);
+    q_http_route(g_srv, "POST", "/dict/batch/query", h_batch_query, NULL);
+    q_http_route(g_srv, "POST", "/dict/batch/insert", h_batch_insert, NULL);
+    q_http_route(g_srv, "PUT", "/dict/batch", h_batch_update, NULL);
+    q_http_route(g_srv, "DELETE", "/dict/batch", h_batch_delete, NULL);
+
     q_http_route(g_srv, "GET", "/dict/:id", h_get_by_id, NULL);
     q_http_route(g_srv, "POST", "/dict", h_create, NULL);
     q_http_route(g_srv, "PUT", "/dict/:id", h_update, NULL);

@@ -90,4 +90,73 @@
         WHERE ID_NO = #{id}
     </delete>
 
+    <!--
+        数组提取查询：一个条件返回较多行，支持分页。
+        驱动层 ORA_FETCH_ARRAY=5000，一次从 Oracle 拉取多行，减少网络往返。
+        每页最多 5000 行；超过时用 offset 多次请求。
+    -->
+    <select id="arrayFetchCount">
+        SELECT COUNT(*) AS TOTAL
+        FROM DB_VMSADM.S_DICT
+        <include refid="Search_Where"/>
+    </select>
+
+    <select id="arrayFetch">
+        SELECT
+        <include refid="Base_Column_List"/>
+        FROM DB_VMSADM.S_DICT
+        <include refid="Search_Where"/>
+        ORDER BY DICT_SORT, ID_NO
+        OFFSET #{offset} ROWS FETCH NEXT #{size} ROWS ONLY
+    </select>
+
+    <!-- 批量查询：ID 数组展开成 IN (?,?,...)。SELECT 不能用 executeMany。 -->
+    <select id="batchQuery">
+        SELECT
+        <include refid="Base_Column_List"/>
+        FROM DB_VMSADM.S_DICT
+        WHERE ID_NO IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY ID_NO
+    </select>
+
+    <!-- 一次性从序列取 count 个 ID，避免批量插入时逐行访问序列。 -->
+    <select id="nextIds">
+        SELECT SEQ_DICT_ID.NEXTVAL AS ID
+        FROM DUAL
+        CONNECT BY LEVEL &lt;= #{count}
+    </select>
+
+    <!-- 以下三个 statement 供 q_ctx_exec_batch() 使用：所有行必须生成同一条 SQL。 -->
+    <insert id="batchInsert">
+        INSERT INTO DB_VMSADM.S_DICT (
+            ID_NO, DICT_TYPE, DICT_CODE, DICT_LABEL, DICT_SORT, PARENT_ID,
+            IS_DEFAULT, IS_STATUS, CREATE_TIME, CREATE_BY, NOTE_MSG, EXT_JSON
+        ) VALUES (
+            #{id}, #{dictType}, #{dictCode}, #{dictLabel}, #{dictSort}, #{parentId},
+            #{isDefault}, #{isStatus}, SYSDATE, #{createBy}, #{noteMsg}, #{extJson}
+        )
+    </insert>
+
+    <update id="batchUpdate">
+        UPDATE DB_VMSADM.S_DICT
+        SET DICT_TYPE  = #{dictType},
+            DICT_CODE  = #{dictCode},
+            DICT_LABEL = #{dictLabel},
+            DICT_SORT  = #{dictSort},
+            PARENT_ID  = #{parentId},
+            IS_DEFAULT = #{isDefault},
+            IS_STATUS  = #{isStatus},
+            NOTE_MSG   = #{noteMsg},
+            EXT_JSON   = #{extJson},
+            MODIFY_TIME = SYSDATE,
+            MODIFY_BY   = #{modifyBy}
+        WHERE ID_NO = #{id}
+    </update>
+
+    <delete id="batchDelete">
+        DELETE FROM DB_VMSADM.S_DICT
+        WHERE ID_NO = #{id}
+    </delete>
+
 </mapper>
