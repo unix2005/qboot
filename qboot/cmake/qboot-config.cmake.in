@@ -19,6 +19,7 @@ set(_qboot_deps
     "q_core"
     "q_log q_core"
     "q_conf q_core"
+    "q_crypto"
     "q_db q_core q_log"
     "q_db_mock q_db"
     "q_db_mysql q_db"

@@ -148,6 +148,23 @@ nginx -c deploy/nginx/nginx.conf
 `q_upstream_sync` 等价 consul-template 但零额外依赖：拉 Consul 生成
 `upstream/<service>.conf`，内容变了才写盘并 reload。配置样例见 `deploy/nginx/`。
 
+## 密码加解密工具
+
+`tools/q_crypto_tool` 基于 `libq_crypto` 提供 AES-256-GCM 密码密文：
+
+```bash
+# -p 传明文，-k 把加密结果打印到屏幕；自动生成密钥打印到 stderr
+./build/bin/q_crypto_tool encrypt -p 123456 -k
+
+# -f 把加密结果写入文件
+./build/bin/q_crypto_tool encrypt -p 123456 -f /tmp/password.enc
+
+# 已有密钥用 --key / --key-file；解密输入仍是 stdin
+printf '%s' '<enc:v1:...>' | ./build/bin/q_crypto_tool decrypt --key <64 位 hex 密钥>
+```
+
+业务代码链接 `qboot::q_crypto` 后调用 `q_crypto_password_decrypt()` 即可解密配置密码。
+
 ## 写自己的服务
 
 装完之后两种接入方式：

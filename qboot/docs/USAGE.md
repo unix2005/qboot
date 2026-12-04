@@ -60,7 +60,8 @@ port       = 9090
 io_threads = 4
 
 [db]
-url  = mysql://root:123456@127.0.0.1:3306/demo
+; 密码由环境变量或 secret 注入，不要写进配置文件
+url  = mysql://root@127.0.0.1:3306/demo
 pool = 8
 ```
 
@@ -165,7 +166,8 @@ q_db_register_oracle();
 q_db_register_dameng();
 #endif
 
-q_dbp_t *pool = q_dbp_new("mysql://root:123456@127.0.0.1:3306/demo",
+/* 示例 DSN 不含密码；生产环境先从 secret 取密码再拼接到 userinfo。 */
+q_dbp_t *pool = q_dbp_new("mysql://root@127.0.0.1:3306/demo",
                           8,      /* max_open */
                           60,     /* idle_secs 空闲回收 */
                           4);     /* nshards，一般等于 io_threads */
@@ -400,7 +402,36 @@ if (g_reg != NULL)  return q_reg_call(g_reg, "user-svc", path, "GET", NULL, out,
 /* 否则：snprintf(url, "http://%s%s", cfg_user_addr, path); q_httpc_get(...) */
 ```
 
-## 8. nginx 接入
+## 8. 加解密工具
+
+`libq_crypto` 提供 AES-256-GCM 密码密文，密文格式为 `enc:v1:base64(IV || TAG || CIPHERTEXT)`。
+服务代码只需调用 `q_crypto_password_decrypt()`；密钥从环境变量或 secret 文件注入，不写进 ini。
+
+```bash
+# 用 -p 直接传入明文密码；-k 表示把加密结果打印到屏幕
+# 不传已有密钥时自动生成，密钥打印到 stderr
+./build/bin/q_crypto_tool encrypt -p 123456 -k
+
+# -f FILE 表示把加密结果写入指定文件
+./build/bin/q_crypto_tool encrypt -p 123456 -f /tmp/dict_db_password.enc
+
+# 不写 -k/-f 时默认打印到屏幕
+./build/bin/q_crypto_tool encrypt -p 123456
+
+# 使用已有密钥时用长选项 --key / --key-file
+printf '%s' 'p@ss:word' | ./build/bin/q_crypto_tool encrypt --key <64 位 hex 密钥>
+printf '%s' 'p@ss:word' | ./build/bin/q_crypto_tool encrypt --key-file /run/secrets/my_key
+
+# 解密必须提供同一个密钥，输入仍是 stdin
+printf '%s' '<enc:v1:...>' | ./build/bin/q_crypto_tool decrypt --key <64 位 hex 密钥>
+printf '%s' '<enc:v1:...>' | ./build/bin/q_crypto_tool decrypt --key-file /run/secrets/my_key
+```
+
+`keygen` 仍可单独生成密钥：`./build/bin/q_crypto_tool keygen`。
+
+应用代码链接 `qboot::q_crypto` 即可使用同一套 API；pkg-config 用户用 `pkg-config --libs qboot`。
+
+## 9. nginx 接入
 
 ```bash
 consul agent -dev -client=0.0.0.0 &
@@ -417,7 +448,7 @@ nginx -c deploy/nginx/nginx.conf
 配置样例见 `deploy/nginx/`。upstream 为空时会写一条
 `server 127.0.0.1:1 down;` 占位，保证 nginx 配置始终合法。
 
-## 9. 部署建议
+## 10. 部署建议
 
 | 场景 | 建议 |
 |---|---|
@@ -427,7 +458,7 @@ nginx -c deploy/nginx/nginx.conf
 | 优雅退出 | 处理 SIGTERM → `q_http_stop` → 清理 → `q_log_close` |
 | 健康检查 | 内置 `/health` |
 
-## 10. 排查清单
+## 11. 排查清单
 
 | 现象 | 查什么 |
 |---|---|

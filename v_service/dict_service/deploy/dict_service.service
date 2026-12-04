@@ -8,6 +8,9 @@ Type=simple
 User=qiao
 Group=qiao
 WorkingDirectory=/home/qiao/work/qboot/v_service/dict_service
+# dict_service.env 只放非敏感连接项和 secret 文件路径；
+# 密码/密钥由 systemd Credentials / secret manager 提供，不写进仓库。
+# ini 里若存 enc:v1: 密文密码，需在本文件注入 Q_DB_PASSWORD_KEY 或 Q_DB_PASSWORD_KEY_FILE。
 EnvironmentFile=/home/qiao/work/qboot/v_service/dict_service/conf/dict_service.env
 Environment=LD_LIBRARY_PATH=/opt/oracle/instantclient_21_11
 ExecStart=/home/qiao/work/qboot/v_service/dict_service/build/dict_service /home/qiao/work/qboot/v_service/dict_service/conf/dict_service.ini

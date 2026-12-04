@@ -90,8 +90,19 @@
  *   ./dict_service conf/dict_service.ini
  *
  * 环境变量优先级高于 ini（qboot/q_conf 自带）：
- *   Q_DB_URL / Q_SERVER_PORT / Q_MAPPER_DIR / Q_LOG_DIR / Q_LOG_LEVEL /
+ *   Q_DB_CHARSET / Q_SERVER_PORT / Q_MAPPER_DIR / Q_LOG_DIR / Q_LOG_LEVEL
  *   Q_MAPPER_DEBUG=1 时把生成 SQL 写入 sql 分类日志，便于排障。
+ *
+ * 数据库密码不允许明文写进 ini、源码默认值或仓库文件。密码来源有三处：
+ *   Q_DB_PASSWORD       由 systemd Credentials / secret manager 直接注入明文；
+ *   Q_DB_PASSWORD_FILE  指向 0600 权限的 secret 文件，内容可为明文或密文；
+ *   [db] password       只能存 AES-256-GCM 密文，格式为 enc:v1:<base64>。
+ * 解密密钥不写进 ini，只从 Q_DB_PASSWORD_KEY（64 位 hex）或
+ * Q_DB_PASSWORD_KEY_FILE（32 字节原始密钥或 64 位 hex）注入。
+ * 可用 qboot 的 q_crypto_tool encrypt 生成密文。
+ * Q_DB_URL 仍可兼容使用，但只能由 secret 注入完整 DSN，不要在文件里落密码。
+ *
+ * Oracle 字符集默认 AL32UTF8，可通过 [db] charset 或 Q_DB_CHARSET 覆盖。
  */
 
 /*
@@ -106,6 +117,9 @@
 
 /* jansson 负责解析 JSON 请求体、构造 JSON 响应体。 */
 #include <jansson.h>
+
+/* qboot crypto：配置里的加密密码统一走这里解密。 */
+#include <q_crypto.h>
 
 /* 标准 C 库：ctype 做小写转换，errno 校验 strtoll，signal 注册退出信号。 */
 #include <ctype.h>
@@ -1624,6 +1638,235 @@ static int require_statements(void)
 }
 
 /*
+ * 数据库密码安全注入。
+ *
+ * 生产环境禁止把密码明文写进 ini、源码默认值或任何仓库文件。密码来源：
+ *   1) Q_DB_PASSWORD：由 systemd Credentials / secret manager 注入明文；
+ *   2) Q_DB_PASSWORD_FILE / [db] password_file：secret 文件，可明文可密文；
+ *   3) [db] password：只允许 enc:v1: 开头的密文，用 q_crypto_tool 生成。
+ *
+ * 加解密细节全部在 qboot::q_crypto 中；这里只负责把密钥来源传给模块。
+ * 注意这里刻意用 getenv() 读 Q_DB_PASSWORD，而不是 q_conf_get()：
+ * 这样即使有人在 ini 里误写 password=明文，也不会被当成密码来源。
+ */
+static const char *db_decrypt_password(q_conf_t *cf, const char *value,
+                                       char *buf, size_t cap)
+{
+    const char *key_hex = getenv("Q_DB_PASSWORD_KEY");
+    const char *key_file = q_conf_get(cf, "db", "password_key_file", NULL);
+
+    if (q_crypto_password_decrypt(value, key_hex, key_file, buf, cap) != 0)
+    {
+        fprintf(stderr, "cannot decrypt db password\n");
+        return NULL;
+    }
+    return buf;
+}
+static const char *db_secret_password(q_conf_t *cf, char *buf, size_t cap)
+{
+    const char *pw = getenv("Q_DB_PASSWORD");
+    const char *path;
+    const char *cfgpw;
+
+    if (pw != NULL && *pw != '\0')
+    {
+        snprintf(buf, cap, "%s", pw);
+        return buf;
+    }
+
+    path = q_conf_get(cf, "db", "password_file", NULL);
+    if (path != NULL && *path != '\0')
+    {
+        char raw[512];
+        FILE *fp = fopen(path, "rb");
+        size_t n;
+
+        if (fp == NULL)
+        {
+            fprintf(stderr, "cannot read db password file: %s\n", path);
+            return NULL;
+        }
+        if (fgets(raw, sizeof(raw), fp) == NULL)
+        {
+            fclose(fp);
+            return NULL;
+        }
+        fclose(fp);
+
+        n = strlen(raw);
+        while (n > 0 && (raw[n - 1] == '\n' || raw[n - 1] == '\r')) raw[--n] = '\0';
+        if (n == 0) return NULL;
+        raw[n] = '\0';
+
+        if (q_crypto_password_is_encrypted(raw))
+            return db_decrypt_password(cf, raw, buf, cap);
+        snprintf(buf, cap, "%s", raw);
+        return buf;
+    }
+
+    cfgpw = q_conf_get(cf, "db", "password", NULL);
+    if (cfgpw != NULL && *cfgpw != '\0')
+    {
+        if (!q_crypto_password_is_encrypted(cfgpw))
+        {
+            fprintf(stderr, "db.password must be encrypted with %s prefix\n",
+                    Q_CRYPTO_PASSWORD_PREFIX);
+            return NULL;
+        }
+        return db_decrypt_password(cf, cfgpw, buf, cap);
+    }
+    return NULL;
+}
+
+/* DSN 的 userinfo 部分按 URI 规则编码，避免密码里的 @ : ? & 破坏 DSN 结构。 */
+static void db_uri_encode(const char *s, char *out, size_t cap)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    size_t i, j = 0;
+
+    if (s == NULL || cap == 0) return;
+    for (i = 0; s[i] != '\0' && j + 4 < cap; i++)
+    {
+        unsigned char c = (unsigned char)s[i];
+        int unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                         (c >= '0' && c <= '9') ||
+                         c == '-' || c == '_' || c == '.' || c == '~';
+        if (unreserved)
+        {
+            out[j++] = (char)c;
+        }
+        else
+        {
+            out[j++] = '%';
+            out[j++] = hex[(c >> 4) & 0xF];
+            out[j++] = hex[c & 0xF];
+        }
+    }
+    out[j] = '\0';
+}
+
+/*
+ * 把 secret 密码注入 DSN 的 userinfo 部分。
+ * - URL 已带 user:pass@：替换冒号后的旧密码；
+ * - URL 只带 user@：补成 user:pass@；
+ * - URL 不带 @：用配置里的 user 拼出 user:pass@。
+ */
+static int db_url_inject_password(const char *url, const char *pw,
+                                  const char *default_user,
+                                  char *out, size_t cap)
+{
+    const char *scheme = strstr(url, "://");
+    const char *authority, *tail, *at;
+    char enc[512];
+    int n;
+
+    if (scheme == NULL || cap == 0) return -1;
+    authority = scheme + 3;
+    tail = authority + strcspn(authority, "/?#");
+    at = memchr(authority, '@', (size_t)(tail - authority));
+    db_uri_encode(pw, enc, sizeof(enc));
+
+    if (at != NULL)
+    {
+        const char *colon = memchr(authority, ':', (size_t)(at - authority));
+        size_t userlen = colon != NULL ? (size_t)(colon - authority)
+                                       : (size_t)(at - authority);
+        if (userlen == 0 && default_user != NULL && *default_user != '\0')
+        {
+            char uenc[128];
+            db_uri_encode(default_user, uenc, sizeof(uenc));
+            n = snprintf(out, cap, "%.*s%s:%s%s",
+                         (int)(authority - url), url, uenc, enc, at);
+        }
+        else
+        {
+            n = snprintf(out, cap, "%.*s%.*s:%s%s",
+                         (int)(authority - url), url, (int)userlen,
+                         authority, enc, at);
+        }
+    }
+    else
+    {
+        char uenc[128];
+        db_uri_encode(default_user != NULL ? default_user : "", uenc, sizeof(uenc));
+        n = snprintf(out, cap, "%.*s%s:%s@%s",
+                     (int)(authority - url), url, uenc, enc, authority);
+    }
+    return (n >= 0 && (size_t)n < cap) ? 0 : -1;
+}
+
+/*
+ * 构造不含明文密码的 DSN。
+ * 配置里没有 url 时，用 driver/host/port/service/user 这些非敏感字段拼一个。
+ */
+static const char *db_url_build(q_conf_t *cf, char *buf, size_t cap)
+{
+    const char *url = q_conf_get(cf, "db", "url", NULL);
+    const char *password_file = q_conf_get(cf, "db", "password_file", NULL);
+    const char *password_cfg = q_conf_get(cf, "db", "password", NULL);
+    char base[1024];
+    char pwbuf[128];
+    const char *pw;
+
+    if (url != NULL && *url != '\0')
+    {
+        snprintf(base, sizeof(base), "%s", url);
+    }
+    else
+    {
+        const char *driver = q_conf_get(cf, "db", "driver", "oracle");
+        const char *host = q_conf_get(cf, "db", "host", "127.0.0.1");
+        int port = q_conf_get_int(cf, "db", "port", 1521);
+        const char *service = q_conf_get(cf, "db", "service",
+                                         q_conf_get(cf, "db", "name", "vms3"));
+        const char *user = q_conf_get(cf, "db", "user", "db_vmsadm");
+        snprintf(base, sizeof(base), "%s://%s@%s:%d/%s",
+                 driver, user, host, port, service);
+    }
+
+    pw = db_secret_password(cf, pwbuf, sizeof(pwbuf));
+    if (pw == NULL &&
+        ((password_file != NULL && *password_file != '\0') ||
+         (password_cfg != NULL && *password_cfg != '\0')))
+    {
+        fprintf(stderr, "db password configured but cannot be resolved\n");
+        return NULL;
+    }
+    if (pw == NULL)
+    {
+        /* 允许 Oracle external auth；普通账号连接会在连接池创建时失败。 */
+        snprintf(buf, cap, "%s", base);
+        return buf;
+    }
+
+    if (db_url_inject_password(base, pw,
+                               q_conf_get(cf, "db", "user", NULL),
+                               buf, cap) != 0)
+    {
+        fprintf(stderr, "cannot build database url with secret password\n");
+        return NULL;
+    }
+    return buf;
+}
+
+/*
+ * 把 [db] charset 配置追加到 DSN 的 query 部分。
+ *
+ * qboot 的 DSN 解析支持 ?charset=xxx；这样服务层只需要一个 dburl 字符串，
+ * 不需要给 q_dbp_new() 增加额外参数。若 url 已经带 query，则用 & 追加。
+ */
+static const char *db_url_with_charset(q_conf_t *cf, const char *url,
+                                       char *buf, size_t cap)
+{
+    const char *charset = q_conf_get(cf, "db", "charset", NULL);
+
+    if (url == NULL || charset == NULL || *charset == '\0') return url;
+    snprintf(buf, cap, "%s%ccharset=%s", url,
+             strchr(url, '?') != NULL ? '&' : '?', charset);
+    return buf;
+}
+
+/*
  * 程序主流程：严格按“配置 -> 日志 -> 信号 -> 驱动 -> 连接池 ->
  * mapper -> HTTP -> 运行 -> 逆序释放”的顺序组织。
  *
@@ -1640,6 +1883,9 @@ int main(int argc, char **argv)
     q_conf_t *cf;
     const char *name;
     const char *dburl;
+    const char *charset;
+    char dburl_buf[1024];
+    char dburl_charset_buf[1200];
     const char *mpdir;
     int port, io_threads, npool, idle;
     int rc;
@@ -1675,8 +1921,12 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    /* step 6：建连接池。io_threads 同时传给 HTTP 和连接池，方便按 CPU 核数统一调。 */
-    dburl = q_conf_get(cf, "db", "url", "oracle://db_vmsadm:123456@192.168.19.1:1521/vms3");
+    /* step 6：建连接池。密码由 secret 注入，配置与源码里都没有明文。 */
+    dburl = db_url_build(cf, dburl_buf, sizeof(dburl_buf));
+    if (dburl == NULL) return 1;
+    dburl = db_url_with_charset(cf, dburl, dburl_charset_buf,
+                                sizeof(dburl_charset_buf));
+    charset = q_conf_get(cf, "db", "charset", "AL32UTF8");
     npool = q_conf_get_int(cf, "db", "pool", 8);
     idle = q_conf_get_int(cf, "db", "idle_secs", 60);
 
@@ -1686,7 +1936,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "cannot create oracle connection pool\n");
         return 1;
     }
-    q_info("oracle connection pool ready");
+    q_info("oracle connection pool ready, charset=%s", charset);
 
     /* step 7：加载 XML mapper，并做启动期 statement 自检。 */
     mpdir = q_conf_get(cf, "mapper", "dir", "mapper");

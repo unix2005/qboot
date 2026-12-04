@@ -19,6 +19,7 @@ sudo ./scripts/install_deps_ubuntu.sh     # Ubuntu 装依赖（只做一次）
 | libcurl | libq_httpc（出站 HTTP） | `apt install libcurl4-openssl-dev` | 系统自带 |
 | libxml2 | libq_mapper（XML） | `apt install libxml2-dev` | 系统自带（SDK） |
 | jansson | libq_mapper / JSON | `apt install libjansson-dev` | `brew install jansson` |
+| libcrypto (OpenSSL) | libq_crypto（AES-256-GCM 加解密） | `apt install libssl-dev` | 系统自带 |
 | MariaDB Connector/C | libq_db_mysql | `apt install libmariadb-dev` | `brew install mariadb-connector-c` |
 | DM DPI (`libdmdpi`) | libq_db_dameng | 设置 `DM_HOME` 指向达梦客户端安装目录 | 同左 |
 | ODPI-C + Oracle Instant Client | libq_db_oracle | 安装 ODPI-C 后设置 `ODPI_ROOT`，并配置 Instant Client 动态库路径 | 同左，或用 `ODPI_ROOT` 指向 brew/自定义安装 |
@@ -68,7 +69,7 @@ sudo cmake --install build
 | `Q_BUILD_SHARED` | ON | 每个库**同时**产出 `.a` 和 `.so`（macOS 是 `.dylib`） |
 | `Q_BUILD_HTTP` | ON | 构建 libq_http（需要 libevent） |
 | `Q_BUILD_SAMPLES` | ON | 构建样例服务 |
-| `Q_BUILD_TOOLS` | ON | 构建 q_upstream_sync |
+| `Q_BUILD_TOOLS` | ON | 构建 q_upstream_sync、q_crypto_tool |
 | `Q_BUILD_TESTS` | ON | 构建单元测试 |
 | `Q_ENABLE_ASAN` | OFF | AddressSanitizer |
 | `Q_ENABLE_TSAN` | OFF | ThreadSanitizer |
@@ -83,6 +84,7 @@ sudo cmake --install build
 build/lib/libq_core.a        build/lib/libq_core.so        (libq_core.so.0 -> libq_core.so.0.3.0)
 build/lib/libq_log.a         build/lib/libq_log.so
 build/lib/libq_conf.a        build/lib/libq_conf.so
+build/lib/libq_crypto.a      build/lib/libq_crypto.so
 build/lib/libq_db.a          build/lib/libq_db.so
 build/lib/libq_db_mock.a     build/lib/libq_db_mock.so
 build/lib/libq_db_mysql.a    build/lib/libq_db_mysql.so   （有 connector-c 才有）
@@ -92,8 +94,8 @@ build/lib/libq_mapper.a      build/lib/libq_mapper.so
 build/lib/libq_httpc.a       build/lib/libq_httpc.so
 build/lib/libq_http.a        build/lib/libq_http.so
 build/lib/libq_reg.a         build/lib/libq_reg.so
-build/bin/user_svc  order_svc  http_demo  demo_svc  q_upstream_sync
-build/bin/test_core test_log test_conf test_mapper test_reg
+build/bin/user_svc  order_svc  http_demo  demo_svc  q_upstream_sync  q_crypto_tool
+build/bin/test_core test_log test_conf test_crypto test_mapper test_reg
 ```
 
 动态库带 `VERSION 0.3.0 / SOVERSION 0`，因此有
@@ -111,6 +113,7 @@ build/bin/test_core test_log test_conf test_mapper test_reg
 <prefix>/lib/pkgconfig/qboot.pc
 <prefix>/lib/cmake/qboot/qboot-config.cmake
 <prefix>/bin/q_upstream_sync
+<prefix>/bin/q_crypto_tool
 <prefix>/share/qboot/deploy/nginx/*.conf
 ```
 

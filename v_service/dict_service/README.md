@@ -158,17 +158,69 @@ sudo systemctl enable --now dict_service
 
 ## 配置
 
-默认配置是 `conf/dict_service.ini`。所有配置项都可用 qboot 的环境变量规则 `Q_<SEC>_<KEY>` 覆盖，例如：
+默认配置是 `conf/dict_service.ini`。连接信息只写非敏感字段，所有配置项都可用 qboot 的环境变量规则 `Q_<SEC>_<KEY>` 覆盖，例如：
 
 ```sh
-Q_DB_URL=oracle://db_vmsadm:123456@192.168.19.1:1521/vms3
+Q_DB_DRIVER=oracle
+Q_DB_HOST=192.168.19.1
+Q_DB_PORT=1521
+Q_DB_SERVICE=vms3
+Q_DB_USER=db_vmsadm
+Q_DB_CHARSET=AL32UTF8
 Q_SERVER_PORT=8085
 Q_MAPPER_DIR=/home/qiao/work/qboot/v_service/dict_service/mapper
 Q_LOG_DIR=/home/qiao/work/qboot/v_service/dict_service/logs
 Q_MAPPER_DEBUG=1
 ```
 
-密码不要写进仓库；生产环境应通过环境变量或 secret 注入 `Q_DB_URL`。
+数据库密码不能明文写进 ini、env 文件、源码默认值或任何仓库文件。生产环境有三种来源：
+
+```sh
+# 方式一：由 secret manager / systemd Credentials 直接注入明文
+Q_DB_PASSWORD=<由 secret manager 注入>
+
+# 方式二：指向 0600 权限的 secret 文件，内容可为明文或 enc:v1: 密文
+Q_DB_PASSWORD_FILE=/run/secrets/dict_service_db_password
+
+# 方式三：ini 中存 AES-256-GCM 密文（见下文）
+```
+
+**在 ini 中存加密密码**
+
+密钥不写进 ini，只从 `Q_DB_PASSWORD_KEY`（64 位 hex）或 `Q_DB_PASSWORD_KEY_FILE`（32 字节原始密钥或 64 位 hex 文本）注入。先生成密文：
+
+```sh
+# q_crypto_tool 由 qboot 的 tools 构建，安装后位于 PATH；未安装时用 qboot/build/bin/q_crypto_tool
+# -p 传明文；-k 把加密结果打印到屏幕；自动生成密钥打印到 stderr
+q_crypto_tool encrypt -p 123456 -k
+
+# 也可以把加密结果写入文件
+q_crypto_tool encrypt -p 123456 -f /tmp/dict_db_password.enc
+```
+
+已有密钥时用长选项：
+
+```sh
+printf '%s' '<真实密码>' | q_crypto_tool encrypt --key "$Q_DB_PASSWORD_KEY"
+printf '%s' '<真实密码>' | q_crypto_tool encrypt --key-file /run/secrets/dict_service_db_key
+```
+
+把输出的 `enc:v1:...` 写入配置：
+
+```ini
+[db]
+password = enc:v1:BASE64_IV_TAG_CIPHERTEXT
+```
+
+服务启动时解密并注入 DSN。若 ini 中 `password` 不是 `enc:v1:` 开头，启动会直接失败，避免误把明文写进文件。密码里的 `@ : ? &` 等特殊字符会被自动百分号编码；日志和 DSN 解析错误都不会回显密码或密钥。兼容场景下仍可注入完整 `Q_DB_URL`，但不要把带密码的 URL 写入任何文件。
+
+数据库字符集由 `[db] charset` 或 `Q_DB_CHARSET` 控制，Oracle 默认 `AL32UTF8`。不含密码的 DSN 示例：
+
+```text
+oracle://user@host:1521/service?charset=AL32UTF8
+```
+
+qboot 的 DSN 默认字符集规则：MySQL=`utf8mb4`，Oracle=`AL32UTF8`，达梦=`UTF-8`。
 
 结果加工示例：设置 `Q_DICT_LABEL_PREFIX` 后，`/dict/search` 会在返回前给 `dict_label` 加前缀，把修改前后写入 `logs/dict-service.dict.log`，再把加工后的结果返回前端：
 

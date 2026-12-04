@@ -15,7 +15,7 @@ endif()
 option(Q_BUILD_SHARED  "同时产出动态库（.so / .dylib）"        ON)
 option(Q_BUILD_HTTP    "构建 libq_http（需要 libevent）"       ON)
 option(Q_BUILD_SAMPLES "构建样例服务"                          ON)
-option(Q_BUILD_TOOLS   "构建运维工具 q_upstream_sync"          ON)
+option(Q_BUILD_TOOLS   "构建运维工具 q_upstream_sync / q_crypto_tool" ON)
 option(Q_BUILD_TESTS   "构建单元测试"                          ON)
 
 option(Q_ENABLE_ASAN   "AddressSanitizer"                      OFF)
@@ -124,6 +124,7 @@ endfunction()
 add_subdirectory(core)
 add_subdirectory(log)
 add_subdirectory(conf)
+add_subdirectory(crypto)
 add_subdirectory(db)
 add_subdirectory(mapper)
 add_subdirectory(httpc)
@@ -144,7 +145,7 @@ endif()
 # ---------------- 动态库统一派生 ----------------
 
 set(QBOOT_ALL_LIBS
-    q_core q_log q_conf q_db q_db_mysql q_db_mock q_db_oracle q_db_dameng
+    q_core q_log q_conf q_crypto q_db q_db_mysql q_db_mock q_db_oracle q_db_dameng
     q_mapper q_httpc q_reg q_http)
 
 if(Q_BUILD_SHARED)
@@ -174,7 +175,7 @@ install(TARGETS ${QBOOT_INSTALL_TARGETS}
         RUNTIME DESTINATION bin)
 
 # 各模块的 include/q_*.h 合并装到同一个 include/ 下
-foreach(m core log conf db mapper httpc registry http)
+foreach(m core log conf crypto db mapper httpc registry http)
     if(IS_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/${m}/include)
         install(DIRECTORY ${m}/include/ DESTINATION include)
     endif()
@@ -182,6 +183,9 @@ endforeach()
 
 if(TARGET q_upstream_sync)
     install(TARGETS q_upstream_sync RUNTIME DESTINATION bin)
+endif()
+if(TARGET q_crypto_tool)
+    install(TARGETS q_crypto_tool RUNTIME DESTINATION bin)
 endif()
 
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/deploy/
@@ -201,7 +205,7 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/sql/
 
 # 只列真正构建出来的库，顺序是"依赖者在前、被依赖者在后"
 set(QBOOT_PC_LIBS "")
-foreach(n q_http q_mapper q_reg q_httpc q_db_mysql q_db_mock q_db_oracle q_db_dameng q_db q_conf q_log q_core)
+foreach(n q_http q_mapper q_reg q_httpc q_db_mysql q_db_mock q_db_oracle q_db_dameng q_db q_crypto q_conf q_log q_core)
     if(TARGET ${n})
         string(APPEND QBOOT_PC_LIBS " -l${n}")
     endif()
@@ -217,7 +221,7 @@ set(_qboot_std_dirs "/usr/lib" "/usr/lib64" "/lib" "/lib64" "/usr/local/lib"
 set(_qboot_sys_files "")
 set(_qboot_sys_flags "")
 set(_qboot_sys_ldirs "")
-foreach(v LIBEVENT_LIB LIBEVENT_PTHREADS_LIB CURL_LIB LIBXML2_LIB JANSSON_LIB MARIA_LIB ODPI_LIB DMDPI_LIB)
+foreach(v LIBEVENT_LIB LIBEVENT_PTHREADS_LIB CURL_LIB LIBXML2_LIB JANSSON_LIB MARIA_LIB ODPI_LIB DMDPI_LIB CRYPTO_LIB)
     if(${v})
         list(APPEND _qboot_sys_files "${${v}}")
         get_filename_component(_n "${${v}}" NAME_WE)

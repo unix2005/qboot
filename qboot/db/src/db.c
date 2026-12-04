@@ -163,6 +163,65 @@ static void copy_field(char *dst, size_t cap, const char *src, size_t n)
     dst[n] = '\0';
 }
 
+static int hex_val(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/*
+ * 用户名/密码按 URI 规则做百分号解码。
+ * 生产密码由 secret 注入后可能包含 @ : ? & 等字符，服务层会先编码再拼进 DSN。
+ */
+static void copy_field_decoded(char *dst, size_t cap, const char *src, size_t n)
+{
+    size_t i, j = 0;
+
+    for (i = 0; i < n && j + 1 < cap; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '%' && i + 2 < n) {
+            int hi = hex_val(src[i + 1]);
+            int lo = hex_val(src[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                dst[j++] = (char)((hi << 4) | lo);
+                i += 2;
+                continue;
+            }
+        }
+        dst[j++] = (char)c;
+    }
+    dst[j] = '\0';
+}
+
+static const char *default_charset(const char *driver)
+{
+    if (driver == NULL) return "UTF-8";
+    if (strcmp(driver, "mysql") == 0)  return "utf8mb4";
+    if (strcmp(driver, "oracle") == 0) return "AL32UTF8";
+    if (strcmp(driver, "dameng") == 0) return "UTF-8";
+    return "UTF-8";
+}
+
+/* 解析 DSN 中 ?key=value&key=value 形式的查询参数。 */
+static void parse_dsn_query(const char *query, q_dsn_t *out)
+{
+    const char *p = query;
+
+    while (p != NULL && *p != '\0')
+    {
+        const char *end = strchr(p, '&');
+        size_t len = end != NULL ? (size_t)(end - p) : strlen(p);
+
+        if (len > 8 && strncmp(p, "charset=", 8) == 0)
+        {
+            copy_field(out->charset, sizeof(out->charset), p + 8, len - 8);
+        }
+        p = end != NULL ? end + 1 : NULL;
+    }
+}
+
 int q_dsn_parse(const char *url, q_dsn_t *out, char *err, size_t errlen)
 {
     if (url == NULL || out == NULL) return Q_ERR_INVAL;
@@ -171,7 +230,8 @@ int q_dsn_parse(const char *url, q_dsn_t *out, char *err, size_t errlen)
 
     const char *scheme_end = strstr(url, "://");
     if (scheme_end == NULL) {
-        snprintf(err, errlen, "bad dsn, expect scheme://: %s", url);
+        /* 不回显 url：非法 DSN 里也可能带着数据库密码。 */
+        snprintf(err, errlen, "bad dsn, expect scheme://");
         return Q_ERR_INVAL;
     }
     copy_field(out->driver, sizeof(out->driver), url, (size_t)(scheme_end - url));
@@ -183,34 +243,42 @@ int q_dsn_parse(const char *url, q_dsn_t *out, char *err, size_t errlen)
     if (at != NULL) {
         const char *colon = memchr(p, ':', (size_t)(at - p));
         if (colon != NULL) {
-            copy_field(out->user, sizeof(out->user), p, (size_t)(colon - p));
-            copy_field(out->pass, sizeof(out->pass), colon + 1,
-                       (size_t)(at - colon - 1));
+            copy_field_decoded(out->user, sizeof(out->user), p, (size_t)(colon - p));
+            copy_field_decoded(out->pass, sizeof(out->pass), colon + 1,
+                               (size_t)(at - colon - 1));
         } else {
-            copy_field(out->user, sizeof(out->user), p, (size_t)(at - p));
+            copy_field_decoded(out->user, sizeof(out->user), p, (size_t)(at - p));
         }
         host = at + 1;
     }
 
-    const char *slash = strchr(host, '/');
-    const char *hpend = slash ? slash : host + strlen(host);
-    const char *pcolon = memchr(host, ':', (size_t)(hpend - host));
+    /*
+     * 先把 ?query 从 host/service 部分切出来，避免 charset=xxx 被当成服务名。
+     */
+    const char *query = strchr(host, '?');
+    const char *hpend = query != NULL ? query : host + strlen(host);
+    const char *slash = memchr(host, '/', (size_t)(hpend - host));
+    const char *pcolon = memchr(host, ':', (size_t)((slash ? slash : hpend) - host));
 
     if (pcolon != NULL) {
         copy_field(out->host, sizeof(out->host), host, (size_t)(pcolon - host));
         out->port = atoi(pcolon + 1);
     } else {
-        copy_field(out->host, sizeof(out->host), host, (size_t)(hpend - host));
+        copy_field(out->host, sizeof(out->host), host,
+                   (size_t)((slash ? slash : hpend) - host));
         out->port = default_port(out->driver);
     }
     if (out->port <= 0) out->port = default_port(out->driver);
 
-    if (slash != NULL) {
-        const char *q = strchr(slash + 1, '?');
+    if (slash != NULL && slash < hpend) {
         copy_field(out->name, sizeof(out->name), slash + 1,
-                   q ? (size_t)(q - slash - 1) : strlen(slash + 1));
+                   (size_t)(hpend - slash - 1));
     }
-    snprintf(out->charset, sizeof(out->charset), "utf8mb4");
+    if (query != NULL) parse_dsn_query(query + 1, out);
+    if (out->charset[0] == '\0')
+    {
+        snprintf(out->charset, sizeof(out->charset), "%s", default_charset(out->driver));
+    }
     return Q_OK;
 }
 

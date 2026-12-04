@@ -58,7 +58,14 @@ typedef struct {
     char charset[32];
 } q_dsn_t;
 
-/* mysql://user:pass@host:3306/dbname */
+/*
+ * DSN 格式：
+ *   mysql://user:pass@host:3306/dbname
+ *   oracle://user:pass@host:1521/service?charset=AL32UTF8
+ *   dameng://user:pass@host:5236/dbname?charset=UTF-8
+ *
+ * charset 可省略。默认值：mysql=utf8mb4，oracle=AL32UTF8，dameng=UTF-8。
+ */
 int q_dsn_parse(const char *url, q_dsn_t *out, char *err, size_t errlen);
 
 /* ---------------- 驱动接口 ---------------- */

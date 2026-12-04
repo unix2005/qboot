@@ -4,6 +4,7 @@ build-asan/
 build-tsan/
 cmake-build-*/
 out/
+.install/
 
 # 日志运行产物（目录结构保留，内容不入库）
 logs/*

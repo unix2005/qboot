@@ -113,7 +113,7 @@ cmake --build "$BDIR" -j"$JOBS" 2>&1 | tail -40
 step "复制头文件"
 rm -rf "$BDIR/include"
 mkdir -p "$BDIR/include"
-for m in core log conf db mapper httpc registry http; do
+for m in core log conf crypto db mapper httpc registry http; do
     if [ -d "$QBOOT_ROOT/$m/include" ]; then
         cp -R "$QBOOT_ROOT/$m/include/." "$BDIR/include/"
     fi

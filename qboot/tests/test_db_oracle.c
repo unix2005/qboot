@@ -107,12 +107,60 @@ static void test_register(void)
     printf("\n");
 }
 
+static void test_dsn_charset(void)
+{
+    printf("[dsn charset]\n");
+    q_dsn_t dsn;
+    char err[256] = "";
+
+    CHECK(q_dsn_parse("mysql://u:p@127.0.0.1:3306/demo", &dsn, err, sizeof(err)) == Q_OK &&
+          strcmp(dsn.charset, "utf8mb4") == 0,
+          "mysql default charset is utf8mb4");
+
+    CHECK(q_dsn_parse("oracle://u:p@127.0.0.1:1521/vms3", &dsn, err, sizeof(err)) == Q_OK &&
+          strcmp(dsn.charset, "AL32UTF8") == 0,
+          "oracle default charset is AL32UTF8");
+
+    CHECK(q_dsn_parse("oracle://u:p@127.0.0.1:1521/vms3?charset=ZHS16GBK",
+                      &dsn, err, sizeof(err)) == Q_OK &&
+          strcmp(dsn.charset, "ZHS16GBK") == 0 &&
+          strcmp(dsn.name, "vms3") == 0,
+          "DSN charset query overrides default");
+
+    CHECK(q_dsn_parse("dameng://u:p@127.0.0.1:5236/dameng", &dsn, err, sizeof(err)) == Q_OK &&
+          strcmp(dsn.charset, "UTF-8") == 0,
+          "dameng default charset is UTF-8");
+    printf("\n");
+}
+
+static void test_dsn_secret_safety(void)
+{
+    printf("[dsn secret safety]\n");
+    q_dsn_t dsn;
+    char err[256] = "";
+
+    CHECK(q_dsn_parse("oracle://u:p%40ss%3Aword@127.0.0.1:1521/vms3",
+                      &dsn, err, sizeof(err)) == Q_OK &&
+          strcmp(dsn.user, "u") == 0 &&
+          strcmp(dsn.pass, "p@ss:word") == 0,
+          "DSN user/pass are percent-decoded");
+
+    err[0] = '\0';
+    CHECK(q_dsn_parse("u:SuperSecret@127.0.0.1:1521/vms3",
+                      &dsn, err, sizeof(err)) != Q_OK &&
+          strstr(err, "SuperSecret") == NULL,
+          "invalid DSN error does not leak password");
+    printf("\n");
+}
+
 int main(void)
 {
     printf("== qboot oracle driver tests ==\n\n");
     test_rewrite();
     test_dialect();
     test_register();
+    test_dsn_charset();
+    test_dsn_secret_safety();
     printf("passed=%d failed=%d\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
