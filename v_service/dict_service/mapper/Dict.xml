@@ -51,7 +51,7 @@
         <include refid="Base_Column_List"/>
         FROM DB_VMSADM.S_DICT
         <include refid="Search_Where"/>
-        ORDER BY DICT_SORT, ID_NO
+        ORDER BY DICT_TYPE, DICT_SORT, ID_NO
         OFFSET #{offset} ROWS FETCH NEXT #{size} ROWS ONLY
     </select>
 
