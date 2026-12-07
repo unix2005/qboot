@@ -4,30 +4,222 @@
 
 ## 接口
 
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/health` | 存活检查 |
-| GET | `/dict/types` | 字典类型去重列表 |
-| GET | `/dict/search` | 分页检索；参数 `dictType`、`dictCode`、`label`、`status`、`offset`、`size` |
-| GET | `/dict/:id` | 按 `ID_NO` 查询单条字典 |
-| POST | `/dict` | 新建字典，`ID_NO` 取自 `SEQ_DICT_ID.NEXTVAL` |
-| PUT | `/dict/:id` | 更新字典 |
-| DELETE | `/dict/:id` | 删除字典 |
-| POST | `/dict/array/fetch` | 单条件大结果集查询，支持 `offset/size` 分页，演示 Oracle 数组提取（5000 行/批） |
-| POST | `/dict/batch/query` | 按 ID 数组批量查询 |
-| POST | `/dict/batch/insert` | 数组绑定批量插入，ID 从 `SEQ_DICT_ID` 一次预取 |
-| PUT | `/dict/batch` | 数组绑定批量更新 |
-| DELETE | `/dict/batch` | 数组绑定批量删除 |
+### 1. 地址说明
 
-批量接口单次最多 5000 行。Oracle/达梦的 DML 批量操作走真实数组绑定；`SELECT` 不支持数组绑定执行，批量查询通过 `<foreach>` 展开成 `IN (?,?,...)`。
+| 场景 | Base URL |
+|---|---|
+| 服务直连 | `http://<服务IP>:8085` |
+| 经 nginx 网关 | `http://<网关IP>:8080/api/dict` |
 
-响应统一为：
+网关路由映射：
+
+```text
+/api/dict/types         -> /dict/types
+/api/dict/search        -> /dict/search
+/api/dict/1000          -> /dict/1000
+/api/dict/array/fetch   -> /dict/array/fetch
+/api/dict/batch/query   -> /dict/batch/query
+/api/dict/batch/insert  -> /dict/batch/insert
+/api/dict/batch         -> /dict/batch  (PUT / DELETE)
+```
+
+`/health` 是内置健康检查，只在服务直连地址上提供；网关没有映射它。
+
+### 2. 接口清单
+
+| 方法 | 服务路径 | 网关路径 | 说明 |
+|---|---|---|---|
+| GET | `/health` | 不映射 | 存活检查 |
+| GET | `/dict/types` | `/api/dict/types` | 字典类型去重列表 |
+| GET | `/dict/search` | `/api/dict/search` | 分页条件查询，`size` 最大 200 |
+| GET | `/dict/:id` | `/api/dict/:id` | 按 `ID_NO` 查询单条 |
+| POST | `/dict` | `/api/dict` | 新建单条 |
+| PUT | `/dict/:id` | `/api/dict/:id` | 整行更新单条 |
+| DELETE | `/dict/:id` | `/api/dict/:id` | 删除单条 |
+| POST | `/dict/array/fetch` | `/api/dict/array/fetch` | 大结果集数组提取，`size` 最大 5000 |
+| POST | `/dict/batch/query` | `/api/dict/batch/query` | 按 ID 数组批量查询 |
+| POST | `/dict/batch/insert` | `/api/dict/batch/insert` | 数组绑定批量插入 |
+| PUT | `/dict/batch` | `/api/dict/batch` | 数组绑定批量更新 |
+| DELETE | `/dict/batch` | `/api/dict/batch` | 数组绑定批量删除 |
+
+### 3. 通用约定
+
+- 除 `/health` 外，请求和响应都使用 `Content-Type: application/json`。
+- 成功响应：
 
 ```json
 {"code":0,"data":{}}
 ```
 
-创建请求体：
+- 失败响应：
+
+```json
+{"code":400,"msg":"invalid payload","data":null}
+```
+
+- `code` 与 HTTP 状态码一致。常见状态码：
+  - `200`：查询/更新/删除成功
+  - `201`：创建成功
+  - `400`：参数或 JSON 格式错误
+  - `404`：记录不存在
+  - `500`：数据库或服务端错误
+
+### 4. 字典行字段
+
+查询接口返回的 `items` 元素（或单条查询的 `data`）字段如下，字段名已由数据库大写列名转成小写：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id_no` | number | 主键 ID |
+| `dict_type` | string | 字典类型 |
+| `dict_code` | string | 字典编码 |
+| `dict_label` | string | 字典标签 |
+| `dict_sort` | number | 排序值 |
+| `parent_id` | number | 父级 ID，根节点为 0 |
+| `is_default` | number | 是否默认，0/1 |
+| `is_status` | number | 状态值，0..99 |
+| `note_msg` | string/null | 备注 |
+| `ext_json` | string/null | 扩展 JSON 字符串（数据库 CLOB） |
+| `create_time` | string/null | `YYYY-MM-DD HH24:MI:SS` |
+| `modify_time` | string/null | `YYYY-MM-DD HH24:MI:SS` |
+| `create_by` | string/null | 创建人 |
+| `modify_by` | string/null | 修改人 |
+
+示例：
+
+```json
+{
+  "id_no": 1000,
+  "dict_type": "LICENSE_TYPE",
+  "dict_code": "A1",
+  "dict_label": "A1 大型客车",
+  "dict_sort": 1,
+  "parent_id": 0,
+  "is_default": 0,
+  "is_status": 1,
+  "note_msg": null,
+  "ext_json": "{}",
+  "create_time": "2026-12-03 09:59:40",
+  "modify_time": null,
+  "create_by": "admin",
+  "modify_by": null
+}
+```
+
+### 5. 写接口字段约束
+
+`POST /dict`、`PUT /dict/:id`、批量插入/更新的对象使用同一套字段规则：
+
+| 字段 | 必填 | 类型 | 约束 |
+|---|---|---|---|
+| `dictType` | 是 | string | 最长 64 |
+| `dictCode` | 是 | string | 最长 64 |
+| `dictLabel` | 是 | string | 最长 128 |
+| `dictSort` | 否 | integer | 默认 0，范围 0..99999999 |
+| `parentId` | 是 | integer | 范围 0..99999999，0 表示根节点 |
+| `isDefault` | 否 | integer | 默认 0，范围 0..1 |
+| `isStatus` | 否 | integer | 默认 1，范围 0..99 |
+| `createBy` | 创建时必填 | string | 最长 32 |
+| `modifyBy` | 更新时必填 | string | 最长 32 |
+| `noteMsg` | 否 | string/null | 最长 512 |
+| `extJson` | 否 | string/null | 字符串，不限制长度 |
+| `id` | 批量更新必填 | integer | 正整数，范围 1..99999999 |
+
+说明：
+
+- `PUT /dict/:id` 是整行覆盖，不是 PATCH；未提供的可选字段会写成 `NULL`。
+- `PUT /dict/:id` 的路径 id 优先，body 中的 `id` 会被忽略。
+- `POST /dict` 的 `id` 由 `SEQ_DICT_ID.NEXTVAL` 生成，不接受客户端传 id。
+
+---
+
+### 6. GET `/health`
+
+服务存活检查，qboot 内置。
+
+```sh
+curl http://127.0.0.1:8085/health
+```
+
+返回：
+
+```json
+{"status":"up"}
+```
+
+---
+
+### 7. GET `/dict/types`
+
+返回去重后的字典类型列表。
+
+```sh
+curl http://127.0.0.1:8085/dict/types
+```
+
+返回：
+
+```json
+{"code":0,"data":["GENDER","LICENSE_STATUS","LICENSE_TYPE"]}
+```
+
+---
+
+### 8. GET `/dict/search`
+
+分页条件查询，适合页面列表。
+
+| 查询参数 | 必填 | 默认值 | 说明 |
+|---|---|---|---|
+| `dictType` | 否 | 空 | 精确匹配 `DICT_TYPE` |
+| `dictCode` | 否 | 空 | 精确匹配 `DICT_CODE` |
+| `label` | 否 | 空 | `DICT_LABEL LIKE '%label%'` |
+| `status` | 否 | 空 | 精确匹配 `IS_STATUS`，0..99 |
+| `offset` | 否 | `0` | 起始行 |
+| `size` | 否 | `20` | 每页行数，范围 1..200 |
+
+```sh
+curl 'http://127.0.0.1:8085/dict/search?dictType=GENDER&status=1&offset=0&size=20'
+```
+
+返回：
+
+```json
+{
+  "code": 0,
+  "data": {
+    "total": 15,
+    "offset": 0,
+    "size": 20,
+    "items": []
+  }
+}
+```
+
+设置 `Q_DICT_LABEL_PREFIX` 后，返回的 `dict_label` 会在服务端加前缀，并写入 `dict` 分类日志。
+
+---
+
+### 9. GET `/dict/:id`
+
+按主键查询单条。
+
+```sh
+curl http://127.0.0.1:8085/dict/1000
+```
+
+成功返回字典行对象；失败：
+
+- `400 invalid id`：id 非法（非正整数或超过 99999999）
+- `404 dict not found`：记录不存在
+
+---
+
+### 10. POST `/dict`
+
+创建单条字典。
+
+请求体：
 
 ```json
 {
@@ -44,34 +236,100 @@
 }
 ```
 
-更新请求体字段与创建相同，但操作人字段改为 `modifyBy`。`noteMsg`、`extJson` 可省略或传 `null`。
+```sh
+curl -X POST -H 'Content-Type: application/json' \
+  -d '{"dictType":"GENDER","dictCode":"QBOOT_TEST","dictLabel":"测试字典","dictSort":100,"parentId":0,"isStatus":1,"createBy":"qboot"}' \
+  http://127.0.0.1:8085/dict
+```
 
-创建成功返回：
+成功 `201`：
 
 ```json
 {"code":0,"data":{"id":1020,"affected":1}}
 ```
 
-## 批量接口示例
+---
 
-数组提取查询（支持分页，每页最多 5000 行）：
+### 11. PUT `/dict/:id`
+
+整行更新单条字典，`id` 来自路径。
 
 ```sh
-# 第一页
+curl -X PUT -H 'Content-Type: application/json' \
+  -d '{"dictType":"GENDER","dictCode":"B1","dictLabel":"已更新","dictSort":1,"parentId":0,"isStatus":1,"modifyBy":"qboot"}' \
+  http://127.0.0.1:8085/dict/1019
+```
+
+成功 `200`：
+
+```json
+{"code":0,"data":{"id":1019,"affected":1}}
+```
+
+失败：`400 invalid id` / `400 invalid payload` / `404 dict not found`。
+
+---
+
+### 12. DELETE `/dict/:id`
+
+删除单条字典。
+
+```sh
+curl -X DELETE http://127.0.0.1:8085/dict/1019
+```
+
+成功 `200`：
+
+```json
+{"code":0,"data":{"id":1019,"affected":1}}
+```
+
+失败：`400 invalid id` / `404 dict not found`。
+
+---
+
+### 13. POST `/dict/array/fetch`
+
+大结果集数组提取查询，支持分页。适合一次读取几千行。
+
+| 请求字段 | 必填 | 默认值 | 说明 |
+|---|---|---|---|
+| `dictType` | 否 | null | 精确匹配 |
+| `dictCode` | 否 | null | 精确匹配 |
+| `label` | 否 | null | 模糊匹配 |
+| `status` | 否 | null | 精确匹配，0..99 |
+| `offset` | 否 | `0` | 起始行 |
+| `size` | 否 | `5000` | 每页行数，范围 1..5000 |
+
+```sh
 curl -X POST -H 'Content-Type: application/json' \
   -d '{"dictType":"GENDER","status":1,"offset":0,"size":5000}' \
   http://127.0.0.1:8085/dict/array/fetch
-
-# 第二页：超过第一页 5000 行时继续取
-curl -X POST -H 'Content-Type: application/json' \
-  -d '{"dictType":"GENDER","status":1,"offset":5000,"size":5000}' \
-  http://127.0.0.1:8085/dict/array/fetch
 ```
 
-返回字段包括 `total`、`offset`、`size`、`hasMore` 和 `items`。  
-这个接口走 Oracle 驱动层 `ORA_FETCH_ARRAY=5000`，一次从数据库拉取多行，减少 SELECT 的网络往返次数。它是“数组提取”，不是 DML 数组绑定。
+返回：
 
-批量查询：
+```json
+{
+  "code": 0,
+  "data": {
+    "total": 12000,
+    "offset": 0,
+    "size": 5000,
+    "limit": 5000,
+    "hasMore": true,
+    "items": []
+  }
+}
+```
+
+前端翻页时用 `hasMore` 判断，并把 `offset` 增加本页实际返回行数。这个接口是 SELECT 的“数组提取”，不是 DML 数组绑定；底层 Oracle 驱动按 `ORA_FETCH_ARRAY=5000` 批量取数。
+
+---
+
+### 14. POST `/dict/batch/query`
+
+按 ID 数组批量查询。请求体是整数数组，1..5000 项。
 
 ```sh
 curl -X POST -H 'Content-Type: application/json' \
@@ -79,7 +337,19 @@ curl -X POST -H 'Content-Type: application/json' \
   http://127.0.0.1:8085/dict/batch/query
 ```
 
-批量插入（请求体是对象数组）：
+返回：
+
+```json
+{"code":0,"data":{"total":3,"items":[]}}
+```
+
+说明：这不是 DML 数组绑定。mapper 用 `<foreach>` 展开成 `IN (?,?,...)`，因为 `SELECT` 不支持 `executeMany()`。
+
+---
+
+### 15. POST `/dict/batch/insert`
+
+数组绑定批量插入。请求体是对象数组，1..5000 项；每项字段规则同创建接口，但不需要传 `id`。
 
 ```sh
 curl -X POST -H 'Content-Type: application/json' \
@@ -90,13 +360,19 @@ curl -X POST -H 'Content-Type: application/json' \
   http://127.0.0.1:8085/dict/batch/insert
 ```
 
-返回：
+成功 `201`：
 
 ```json
 {"code":0,"data":{"ids":[1019,1020],"affected":2}}
 ```
 
-批量更新：每个对象必须带 `id`，操作人字段是 `modifyBy`。
+ID 由 `SEQ_DICT_ID` 一次预取，Oracle 底层走 `dpiStmt_executeMany()` 数组绑定。
+
+---
+
+### 16. PUT `/dict/batch`
+
+数组绑定批量更新。请求体是对象数组，1..5000 项；每项必须带 `id`，操作人字段是 `modifyBy`。
 
 ```sh
 curl -X PUT -H 'Content-Type: application/json' \
@@ -104,13 +380,33 @@ curl -X PUT -H 'Content-Type: application/json' \
   http://127.0.0.1:8085/dict/batch
 ```
 
-批量删除：
+成功 `200`：
+
+```json
+{"code":0,"data":{"affected":1}}
+```
+
+如果任一行 id 不存在，返回 `404 some dict rows not found` 并整体回滚。
+
+---
+
+### 17. DELETE `/dict/batch`
+
+数组绑定批量删除。请求体是整数 ID 数组，1..5000 项。
 
 ```sh
 curl -X DELETE -H 'Content-Type: application/json' \
   -d '[1019,1020]' \
   http://127.0.0.1:8085/dict/batch
 ```
+
+成功 `200`：
+
+```json
+{"code":0,"data":{"affected":2}}
+```
+
+如果任一行 id 不存在，返回 `404 some dict rows not found` 并整体回滚。
 
 ## 构建
 
