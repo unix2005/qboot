@@ -44,3 +44,5 @@ minimal_svc
 minimal_svc_shared
 *.dSYM/
 !qboot/templates/**/Makefile
+v_service/dict_service/conf/db_pass
+v_service/dict_service/conf/db_pass.key

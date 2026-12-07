@@ -14,7 +14,7 @@ add_compile_options(-Wall -Wextra -Wshadow -Wno-unused-parameter)
 
 find_package(qboot CONFIG REQUIRED)
 
-foreach(t q_http q_mapper q_db_oracle q_db q_crypto q_conf q_log q_core)
+foreach(t q_http q_mapper q_db_oracle q_db q_crypto q_reg q_httpc q_conf q_log q_core)
     if(NOT TARGET qboot::${t})
         message(FATAL_ERROR
             "qboot::${t} 不存在。请确认 qboot 构建时启用了 ODPI-C 并已安装。")
@@ -34,6 +34,8 @@ target_link_libraries(dict_service PRIVATE
     qboot::q_db_oracle
     qboot::q_db
     qboot::q_crypto
+    qboot::q_reg
+    qboot::q_httpc
     qboot::q_conf
     qboot::q_log
     qboot::q_core)

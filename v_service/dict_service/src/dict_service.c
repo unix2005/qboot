@@ -34,9 +34,10 @@
  *   step 6  q_dbp_new() 创建连接池；
  *   step 7  q_mapper_load() 加载 XML，并校验所有 statement 都存在；
  *   step 8  q_http_new() 创建 HTTP server 并注册路由；
- *   step 9  q_http_run() 阻塞运行；
- *   step 10 退出后 q_http_free / q_mapper_free / q_dbp_free / q_conf_free /
- *            q_log_close 按相反顺序释放。
+ *   step 9  可选 q_reg_start() 注册到 Consul 网关并启动 TTL 心跳；
+ *   step 10 q_http_run() 阻塞运行；
+ *   step 11 退出后 q_reg_stop / q_http_free / q_mapper_free / q_dbp_free /
+ *            q_conf_free / q_log_close 按相反顺序释放。
  *
  * ============================================================================
  * 三、接口约定
@@ -112,8 +113,10 @@
 #include <q_conf.h>
 #include <q_db.h>
 #include <q_http.h>
+#include <q_httpc.h>
 #include <q_log.h>
 #include <q_mapper.h>
+#include <q_reg.h>
 
 /* jansson 负责解析 JSON 请求体、构造 JSON 响应体。 */
 #include <jansson.h>
@@ -144,12 +147,14 @@
  *   g_srv    : HTTP server，信号回调需要它来主动停止 epoll 循环；
  *   g_mapper : 加载后的 XML mapper，线程安全，只读共享；
  *   g_pool   : 数据库连接池，线程安全；
+ *   g_reg    : Consul 注册句柄，NULL 表示未启用；退出时负责注销；
  *   g_stop   : 信号标记，仅用于退出日志，真正退出由 q_http_stop() 触发。
  */
 static volatile sig_atomic_t g_stop = 0;
 static q_http_t *g_srv = NULL;
 static q_mapper_t *g_mapper = NULL;
 static q_dbp_t *g_pool = NULL;
+static q_reg_t *g_reg = NULL;
 
 /*
  * 优雅退出处理函数。
@@ -1887,7 +1892,9 @@ int main(int argc, char **argv)
     char dburl_buf[1024];
     char dburl_charset_buf[1200];
     const char *mpdir;
+    char err[256] = "";
     int port, io_threads, npool, idle;
+    int httpc_inited = 0;
     int rc;
 
     cf = q_conf_load(cfgpath);
@@ -1930,6 +1937,10 @@ int main(int argc, char **argv)
     npool = q_conf_get_int(cf, "db", "pool", 8);
     idle = q_conf_get_int(cf, "db", "idle_secs", 60);
 
+    /*
+     * 连接池创建失败时，q_dbp_new 会自动重试，直到成功。
+     * 若连接池创建成功，则后续的 q_dbp_acquire 也会自动重试，直到成功。
+     */
     g_pool = q_dbp_new(dburl, npool, idle, io_threads);
     if (g_pool == NULL)
     {
@@ -1976,14 +1987,65 @@ int main(int argc, char **argv)
     q_http_route(g_srv, "PUT", "/dict/:id", h_update, NULL);
     q_http_route(g_srv, "DELETE", "/dict/:id", h_delete, NULL);
 
-    /* step 9：阻塞运行。收到 SIGINT/SIGTERM 后 on_signal 会调用 q_http_stop。 */
+    /* step 9：可选注册到 Consul。注册失败只告警，服务仍可本地访问。 */
+    if (q_conf_get_bool(cf, "consul", "enable", 0))
+    {
+        const char *const tags[] = { "v1", "dict" };
+        const char *reg_service = q_conf_get(cf, "consul", "service", name);
+        q_reg_cfg_t rcfg = {
+            .consul_addr = q_conf_get(cf, "consul", "addr", "127.0.0.1:8500"),
+            .service     = reg_service,
+            .host        = q_conf_get(cf, "consul", "host", "127.0.0.1"),
+            .port        = port,
+            .tags        = tags,
+            .ntags       = 2,
+            .service     = q_conf_get(cf, "consul", "service", "dict-service"),
+            .ttl_secs    = q_conf_get_int(cf, "consul", "ttl", 10)
+        };
+
+        /*
+         * 如果需要注册到 Consul，则必须先初始化 httpc 模块。
+         * 如果注册失败，则不影响服务正常运行，只打印告警日志。
+         */
+        q_httpc_global_init();
+        httpc_inited = 1;
+
+        /*
+         * 如果注册失败，则不影响服务正常运行，只打印告警日志。
+         * 如果注册成功，则会在服务退出时自动反注册。
+         */
+        g_reg = q_reg_new(&rcfg);
+        if (g_reg == NULL || q_reg_start(g_reg, err, sizeof(err)) != Q_OK)
+        {
+            if (err[0] == '\0') snprintf(err, sizeof(err), "q_reg_new failed");
+            q_error("consul register failed: %s (service continues without gateway)", err);
+            if (g_reg != NULL)
+            {
+                q_reg_free(g_reg);
+                g_reg = NULL;
+            }
+        }
+        else
+        {
+            q_info("registered to consul: %s -> %s:%d", reg_service, rcfg.host, port);
+        }
+    }
+
+    /* step 10：阻塞运行。收到 SIGINT/SIGTERM 后 on_signal 会调用 q_http_stop。 */
     q_info("%s listening on %d (io_threads=%d)", name, port, io_threads);
     printf("%s listening on %d\n", name, port);
 
     q_http_run(g_srv);
 
-    /* step 10：逆序释放。注意 cf 最后释放，因为前面的日志初始化借用了里面的配置值。 */
+    /* step 11：逆序释放。注意 cf 最后释放，因为前面的日志初始化借用了里面的配置值。 */
     q_info("shutting down");
+    if (g_reg != NULL)
+    {
+        q_reg_stop(g_reg);
+        q_reg_free(g_reg);
+        g_reg = NULL;
+    }
+    if (httpc_inited) q_httpc_global_cleanup();
     q_http_free(g_srv);
     q_mapper_free(g_mapper);
     q_dbp_free(g_pool);

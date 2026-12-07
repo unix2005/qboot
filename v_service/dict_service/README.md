@@ -222,6 +222,31 @@ oracle://user@host:1521/service?charset=AL32UTF8
 
 qboot 的 DSN 默认字符集规则：MySQL=`utf8mb4`，Oracle=`AL32UTF8`，达梦=`UTF-8`。
 
+### 注册到网关（Consul）
+
+服务注册默认关闭。开启后使用 qboot 的 `q_reg_start()` 注册到 Consul，并启动 TTL 心跳；进程退出时自动注销。注册失败只写错误日志，服务仍可本地访问。
+
+```ini
+[consul]
+enable     = 1
+addr       = 127.0.0.1:8500
+host       = 192.168.19.20
+service    = dict-service
+ttl        = 10
+```
+
+也可用环境变量覆盖：
+
+```sh
+Q_CONSUL_ENABLE=1
+Q_CONSUL_ADDR=127.0.0.1:8500
+Q_CONSUL_HOST=192.168.19.20
+Q_CONSUL_SERVICE=dict-service
+Q_CONSUL_TTL=10
+```
+
+注册 tags 固定为 `v1` / `dict`；网关按 `service` 名发现实例。
+
 结果加工示例：设置 `Q_DICT_LABEL_PREFIX` 后，`/dict/search` 会在返回前给 `dict_label` 加前缀，把修改前后写入 `logs/dict-service.dict.log`，再把加工后的结果返回前端：
 
 ```sh
