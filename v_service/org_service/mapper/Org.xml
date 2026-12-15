@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="org">
+
+    <!-- s_org_info 共 16 列；DATE 用 TO_CHAR 格式化，避免驱动时区差异。 -->
+    <sql id="Base_Column_List">
+        ORG_ID,
+        ORG_NAME,
+        ORG_SHORT_NAME,
+        PARENT_ORG_ID,
+        PHONE_NO,
+        FAX_NO,
+        WGS84_LON,
+        WGS84_LAT,
+        ADDRESS,
+        DELETE_FLAG,
+        CREATE_BY,
+        NOTE_MSG,
+        CNPC_ORG_ID,
+        TO_CHAR(CREATE_TIME, 'YYYY-MM-DD HH24:MI:SS') AS CREATE_TIME,
+        TO_CHAR(MODIFY_TIME, 'YYYY-MM-DD HH24:MI:SS') AS MODIFY_TIME,
+        MODIFY_BY
+    </sql>
+
+    <!--
+        动态查询条件。所有字段都来自服务层校验后的参数：
+        orgName / orgShortName 为模糊匹配，parentOrgId / deleteFlag 为精确匹配。
+    -->
+    <sql id="Search_Where">
+        <where>
+            <if test="orgName != null and orgName != ''">AND ORG_NAME LIKE '%' || #{orgName} || '%'</if>
+            <if test="orgShortName != null and orgShortName != ''">AND ORG_SHORT_NAME LIKE '%' || #{orgShortName} || '%'</if>
+            <if test="parentOrgId != null">AND PARENT_ORG_ID = #{parentOrgId}</if>
+            <if test="deleteFlag != null">AND DELETE_FLAG = #{deleteFlag}</if>
+        </where>
+    </sql>
+
+    <select id="getById">
+        SELECT
+        <include refid="Base_Column_List"/>
+        FROM DB_VMSADM.S_ORG_INFO
+        WHERE ORG_ID = #{id}
+        AND DELETE_FLAG = 0
+    </select>
+
+    <select id="children">
+        SELECT
+        <include refid="Base_Column_List"/>
+        FROM DB_VMSADM.S_ORG_INFO
+        WHERE PARENT_ORG_ID = #{parentId}
+        AND DELETE_FLAG = 0
+        ORDER BY ORG_ID
+    </select>
+
+    <select id="count">
+        SELECT COUNT(*) AS TOTAL
+        FROM DB_VMSADM.S_ORG_INFO
+        <include refid="Search_Where"/>
+    </select>
+
+    <select id="search">
+        SELECT
+        <include refid="Base_Column_List"/>
+        FROM DB_VMSADM.S_ORG_INFO
+        <include refid="Search_Where"/>
+        ORDER BY PARENT_ORG_ID, ORG_ID
+        OFFSET #{offset} ROWS FETCH NEXT #{size} ROWS ONLY
+    </select>
+
+    <!-- org_id 来自 seq_org_id，与 s_org_info 字段注释保持一致。 -->
+    <select id="nextId">
+        SELECT SEQ_ORG_ID.NEXTVAL AS ID FROM DUAL
+    </select>
+
+    <insert id="insert">
+        INSERT INTO DB_VMSADM.S_ORG_INFO (
+            ORG_ID, ORG_NAME, ORG_SHORT_NAME, PARENT_ORG_ID,
+            PHONE_NO, FAX_NO, WGS84_LON, WGS84_LAT, ADDRESS,
+            DELETE_FLAG, CREATE_TIME, CREATE_BY, NOTE_MSG, CNPC_ORG_ID
+        ) VALUES (
+            #{id}, #{orgName}, #{orgShortName}, #{parentOrgId},
+            #{phoneNo}, #{faxNo}, #{wgs84Lon}, #{wgs84Lat}, #{address},
+            0, SYSDATE, #{createBy}, #{noteMsg}, #{cnpcOrgId}
+        )
+    </insert>
+
+    <!-- 整行覆盖更新；只能更新未删除的记录。 -->
+    <update id="update">
+        UPDATE DB_VMSADM.S_ORG_INFO
+        SET ORG_NAME       = #{orgName},
+            ORG_SHORT_NAME = #{orgShortName},
+            PARENT_ORG_ID  = #{parentOrgId},
+            PHONE_NO       = #{phoneNo},
+            FAX_NO         = #{faxNo},
+            WGS84_LON      = #{wgs84Lon},
+            WGS84_LAT      = #{wgs84Lat},
+            ADDRESS        = #{address},
+            NOTE_MSG       = #{noteMsg},
+            CNPC_ORG_ID    = #{cnpcOrgId},
+            MODIFY_TIME    = SYSDATE,
+            MODIFY_BY      = #{modifyBy}
+        WHERE ORG_ID = #{id}
+        AND DELETE_FLAG = 0
+    </update>
+
+    <!-- 软删除：不物理删除数据，只置 DELETE_FLAG=1 并记录操作人。 -->
+    <update id="delete">
+        UPDATE DB_VMSADM.S_ORG_INFO
+        SET DELETE_FLAG = 1,
+            MODIFY_TIME = SYSDATE,
+            MODIFY_BY   = #{modifyBy}
+        WHERE ORG_ID = #{id}
+        AND DELETE_FLAG = 0
+    </update>
+
+</mapper>

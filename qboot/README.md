@@ -99,6 +99,7 @@ curl -XDELETE http://127.0.0.1:8081/user/5
 | libq_core | core/ | 内存池、strbuf、数组、哈希表、时间、线程池、错误码 |
 | libq_log | log/ | 环形队列 + 后台线程批量写 + 轮转 + ThreadLocal trace 上下文 |
 | libq_conf | conf/ | ini + 环境变量覆盖（`Q_<SEC>_<KEY>`） |
+| libq_uuid | uuid/ | UUID v4 生成与格式校验（无外部依赖） |
 | libq_http | http/ | 入站 HTTP：libevent + llhttp，SO_REUSEPORT 多线程 |
 | libq_httpc | httpc/ | 出站 HTTP：libcurl 薄封装，每线程一个 handle |
 | libq_db | db/ | 统一 DB 抽象（ops vtable + dialect）+ 连接池 + 事务 |

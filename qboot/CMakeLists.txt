@@ -125,6 +125,7 @@ add_subdirectory(core)
 add_subdirectory(log)
 add_subdirectory(conf)
 add_subdirectory(crypto)
+add_subdirectory(uuid)
 add_subdirectory(db)
 add_subdirectory(mapper)
 add_subdirectory(httpc)
@@ -145,7 +146,7 @@ endif()
 # ---------------- 动态库统一派生 ----------------
 
 set(QBOOT_ALL_LIBS
-    q_core q_log q_conf q_crypto q_db q_db_mysql q_db_mock q_db_oracle q_db_dameng
+    q_core q_log q_conf q_crypto q_uuid q_db q_db_mysql q_db_mock q_db_oracle q_db_dameng
     q_mapper q_httpc q_reg q_http)
 
 if(Q_BUILD_SHARED)
@@ -175,7 +176,7 @@ install(TARGETS ${QBOOT_INSTALL_TARGETS}
         RUNTIME DESTINATION bin)
 
 # 各模块的 include/q_*.h 合并装到同一个 include/ 下
-foreach(m core log conf crypto db mapper httpc registry http)
+foreach(m core log conf crypto uuid db mapper httpc registry http)
     if(IS_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/${m}/include)
         install(DIRECTORY ${m}/include/ DESTINATION include)
     endif()
@@ -205,7 +206,7 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/sql/
 
 # 只列真正构建出来的库，顺序是"依赖者在前、被依赖者在后"
 set(QBOOT_PC_LIBS "")
-foreach(n q_http q_mapper q_reg q_httpc q_db_mysql q_db_mock q_db_oracle q_db_dameng q_db q_crypto q_conf q_log q_core)
+foreach(n q_http q_mapper q_reg q_httpc q_db_mysql q_db_mock q_db_oracle q_db_dameng q_db q_crypto q_uuid q_conf q_log q_core)
     if(TARGET ${n})
         string(APPEND QBOOT_PC_LIBS " -l${n}")
     endif()

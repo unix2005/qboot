@@ -1,0 +1,344 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="auth">
+
+    <!-- ========== 角色 s_role_info ========== -->
+    <sql id="Role_Columns">
+        ROLE_ID, ROLE_CODE, ROLE_NAME, ROLE_DESC, ROLE_SORT_NO, DELETE_FLAG,
+        CREATE_BY, NOTE_MSG, MODIFY_BY,
+        TO_CHAR(CREATE_TIME, 'YYYY-MM-DD HH24:MI:SS') AS CREATE_TIME,
+        TO_CHAR(MODIFY_TIME, 'YYYY-MM-DD HH24:MI:SS') AS MODIFY_TIME
+    </sql>
+
+    <sql id="Role_Where">
+        <where>
+            DELETE_FLAG = 0
+            <if test="roleCode != null and roleCode != ''">AND ROLE_CODE = #{roleCode}</if>
+            <if test="roleName != null and roleName != ''">AND ROLE_NAME LIKE '%' || #{roleName} || '%'</if>
+        </where>
+    </sql>
+
+    <select id="role.getById">
+        SELECT <include refid="Role_Columns"/>
+        FROM DB_VMSADM.S_ROLE_INFO WHERE ROLE_ID = #{id} AND DELETE_FLAG = 0
+    </select>
+
+    <select id="role.count">
+        SELECT COUNT(*) AS TOTAL FROM DB_VMSADM.S_ROLE_INFO <include refid="Role_Where"/>
+    </select>
+
+    <select id="role.search">
+        SELECT <include refid="Role_Columns"/>
+        FROM DB_VMSADM.S_ROLE_INFO <include refid="Role_Where"/>
+        ORDER BY ROLE_SORT_NO, ROLE_CODE
+        OFFSET #{offset} ROWS FETCH NEXT #{size} ROWS ONLY
+    </select>
+
+    <!-- 查询用户已分配且有效的角色（用户角色 s_user_role 关联）。 -->
+    <select id="role.byUser">
+        SELECT <include refid="Role_Columns"/>
+        FROM DB_VMSADM.S_ROLE_INFO r
+        WHERE r.DELETE_FLAG = 0 AND r.ROLE_ID IN (
+            SELECT ur.ROLE_ID FROM DB_VMSADM.S_USER_ROLE ur
+            WHERE ur.USER_CODE = #{userCode} AND ur.DELETE_FLAG = 0
+        )
+        ORDER BY r.ROLE_SORT_NO, r.ROLE_CODE
+    </select>
+
+    <insert id="role.insert">
+        INSERT INTO DB_VMSADM.S_ROLE_INFO (
+            ROLE_ID, ROLE_CODE, ROLE_NAME, ROLE_DESC, ROLE_SORT_NO,
+            DELETE_FLAG, CREATE_TIME, CREATE_BY, NOTE_MSG
+        ) VALUES (
+            #{roleId}, #{roleCode}, #{roleName}, #{roleDesc}, #{roleSortNo},
+            0, SYSDATE, #{createBy}, #{noteMsg}
+        )
+    </insert>
+
+    <update id="role.update">
+        UPDATE DB_VMSADM.S_ROLE_INFO SET
+            ROLE_CODE = #{roleCode}, ROLE_NAME = #{roleName}, ROLE_DESC = #{roleDesc},
+            ROLE_SORT_NO = #{roleSortNo}, NOTE_MSG = #{noteMsg},
+            MODIFY_TIME = SYSDATE, MODIFY_BY = #{modifyBy}
+        WHERE ROLE_ID = #{id} AND DELETE_FLAG = 0
+    </update>
+
+    <update id="role.delete">
+        UPDATE DB_VMSADM.S_ROLE_INFO SET DELETE_FLAG = 1,
+            MODIFY_TIME = SYSDATE, MODIFY_BY = #{modifyBy}
+        WHERE ROLE_ID = #{id} AND DELETE_FLAG = 0
+    </update>
+
+    <!-- ========== 权限点 s_permission ========== -->
+    <sql id="Perm_Columns">
+        PERM_ID, PARENT_PERM_ID, PERM_CODE, PERM_NAME, PERM_TYPE,
+        MENU_PATH, COMP_PATH, ICON_PATH, SORT_ORDER, DELETE_FLAG,
+        CREATE_BY, NOTE_MSG, MODIFY_BY,
+        TO_CHAR(CREATE_TIME, 'YYYY-MM-DD HH24:MI:SS') AS CREATE_TIME,
+        TO_CHAR(MODIFY_TIME, 'YYYY-MM-DD HH24:MI:SS') AS MODIFY_TIME
+    </sql>
+
+    <sql id="Perm_Where">
+        <where>
+            DELETE_FLAG = 0
+            <if test="permType != null">AND PERM_TYPE = #{permType}</if>
+            <if test="permCode != null and permCode != ''">AND PERM_CODE = #{permCode}</if>
+            <if test="permName != null and permName != ''">AND PERM_NAME LIKE '%' || #{permName} || '%'</if>
+            <if test="parentId != null and parentId != ''">AND PARENT_PERM_ID = #{parentId}</if>
+        </where>
+    </sql>
+
+    <select id="perm.getById">
+        SELECT <include refid="Perm_Columns"/>
+        FROM DB_VMSADM.S_PERMISSION WHERE PERM_ID = #{id} AND DELETE_FLAG = 0
+    </select>
+
+    <select id="perm.count">
+        SELECT COUNT(*) AS TOTAL FROM DB_VMSADM.S_PERMISSION <include refid="Perm_Where"/>
+    </select>
+
+    <select id="perm.search">
+        SELECT <include refid="Perm_Columns"/>
+        FROM DB_VMSADM.S_PERMISSION <include refid="Perm_Where"/>
+        ORDER BY SORT_ORDER, PERM_CODE
+        OFFSET #{offset} ROWS FETCH NEXT #{size} ROWS ONLY
+    </select>
+
+    <!-- 按父节点取权限，PARENT_ID 为空时取根节点（IS NULL）。 -->
+    <select id="perm.children">
+        SELECT <include refid="Perm_Columns"/>
+        FROM DB_VMSADM.S_PERMISSION
+        WHERE DELETE_FLAG = 0
+        <if test="parentId == null or parentId == ''">AND PARENT_PERM_ID IS NULL</if>
+        <if test="parentId != null and parentId != ''">AND PARENT_PERM_ID = #{parentId}</if>
+        ORDER BY SORT_ORDER, PERM_CODE
+    </select>
+
+    <!-- 查询用户通过角色获得的全部权限点，DISTINCT 去重。 -->
+    <select id="perm.byUser">
+        SELECT DISTINCT <include refid="Perm_Columns"/>
+        FROM DB_VMSADM.S_PERMISSION p
+        WHERE p.DELETE_FLAG = 0 AND p.PERM_ID IN (
+            SELECT rp.PERM_ID FROM DB_VMSADM.S_ROLE_PERMISSION rp
+            WHERE rp.DELETE_FLAG = 0 AND rp.ROLE_ID IN (
+                SELECT ur.ROLE_ID FROM DB_VMSADM.S_USER_ROLE ur
+                WHERE ur.DELETE_FLAG = 0 AND ur.USER_CODE = #{userCode}
+            )
+        )
+        ORDER BY p.SORT_ORDER, p.PERM_CODE
+    </select>
+
+    <insert id="perm.insert">
+        INSERT INTO DB_VMSADM.S_PERMISSION (
+            PERM_ID, PARENT_PERM_ID, PERM_CODE, PERM_NAME, PERM_TYPE,
+            MENU_PATH, COMP_PATH, ICON_PATH, SORT_ORDER, DELETE_FLAG,
+            CREATE_TIME, CREATE_BY, NOTE_MSG
+        ) VALUES (
+            #{permId}, #{parentId}, #{permCode}, #{permName}, #{permType},
+            #{menuPath}, #{compPath}, #{iconPath}, #{sortOrder}, 0,
+            SYSDATE, #{createBy}, #{noteMsg}
+        )
+    </insert>
+
+    <update id="perm.update">
+        UPDATE DB_VMSADM.S_PERMISSION SET
+            PARENT_PERM_ID = #{parentId}, PERM_CODE = #{permCode}, PERM_NAME = #{permName},
+            PERM_TYPE = #{permType}, MENU_PATH = #{menuPath}, COMP_PATH = #{compPath},
+            ICON_PATH = #{iconPath}, SORT_ORDER = #{sortOrder}, NOTE_MSG = #{noteMsg},
+            MODIFY_TIME = SYSDATE, MODIFY_BY = #{modifyBy}
+        WHERE PERM_ID = #{id} AND DELETE_FLAG = 0
+    </update>
+
+    <update id="perm.delete">
+        UPDATE DB_VMSADM.S_PERMISSION SET DELETE_FLAG = 1,
+            MODIFY_TIME = SYSDATE, MODIFY_BY = #{modifyBy}
+        WHERE PERM_ID = #{id} AND DELETE_FLAG = 0
+    </update>
+
+    <!-- ========== 角色-功能 s_role_func（无独立主键，role_id+func_id） ========== -->
+    <select id="roleFunc.list">
+        SELECT ROLE_ID, FUNC_ID, DELETE_FLAG, CREATE_BY, MODIFY_BY, NOTE_MSG,
+               TO_CHAR(CREATE_TIME, 'YYYY-MM-DD HH24:MI:SS') AS CREATE_TIME,
+               TO_CHAR(MODIFY_TIME, 'YYYY-MM-DD HH24:MI:SS') AS MODIFY_TIME
+        FROM DB_VMSADM.S_ROLE_FUNC
+        WHERE DELETE_FLAG = 0 AND ROLE_ID = #{roleId}
+        ORDER BY FUNC_ID
+    </select>
+
+    <!-- 查询用户通过角色获得的全部功能编码（func_id）。 -->
+    <select id="roleFunc.byUser">
+        SELECT DISTINCT rf.FUNC_ID AS FUNC_ID
+        FROM DB_VMSADM.S_ROLE_FUNC rf
+        WHERE rf.DELETE_FLAG = 0 AND rf.ROLE_ID IN (
+            SELECT ur.ROLE_ID FROM DB_VMSADM.S_USER_ROLE ur
+            WHERE ur.DELETE_FLAG = 0 AND ur.USER_CODE = #{userCode}
+        )
+        ORDER BY rf.FUNC_ID
+    </select>
+
+    <insert id="roleFunc.insert">
+        INSERT INTO DB_VMSADM.S_ROLE_FUNC (
+            ROLE_ID, FUNC_ID, DELETE_FLAG, CREATE_TIME, CREATE_BY, NOTE_MSG
+        ) VALUES (
+            #{roleId}, #{funcId}, 0, SYSDATE, #{createBy}, #{noteMsg}
+        )
+    </insert>
+
+    <update id="roleFunc.delete">
+        UPDATE DB_VMSADM.S_ROLE_FUNC SET DELETE_FLAG = 1,
+            MODIFY_TIME = SYSDATE, MODIFY_BY = #{modifyBy}
+        WHERE ROLE_ID = #{roleId} AND FUNC_ID = #{funcId} AND DELETE_FLAG = 0
+    </update>
+
+    <!-- ========== 角色-权限 s_role_permission ========== -->
+    <sql id="RolePerm_Columns">
+        ID_NO, ROLE_ID, PERM_ID, DELETE_FLAG, CREATE_BY, MODIFY_BY, NOTE_MSG,
+        TO_CHAR(CREATE_TIME, 'YYYY-MM-DD HH24:MI:SS') AS CREATE_TIME,
+        TO_CHAR(MODIFY_TIME, 'YYYY-MM-DD HH24:MI:SS') AS MODIFY_TIME
+    </sql>
+
+    <select id="rolePerm.getById">
+        SELECT <include refid="RolePerm_Columns"/>
+        FROM DB_VMSADM.S_ROLE_PERMISSION WHERE ID_NO = #{id} AND DELETE_FLAG = 0
+    </select>
+
+    <select id="rolePerm.list">
+        SELECT <include refid="RolePerm_Columns"/>
+        FROM DB_VMSADM.S_ROLE_PERMISSION
+        WHERE DELETE_FLAG = 0 AND ROLE_ID = #{roleId}
+        ORDER BY PERM_ID
+    </select>
+
+    <insert id="rolePerm.insert">
+        INSERT INTO DB_VMSADM.S_ROLE_PERMISSION (
+            ID_NO, ROLE_ID, PERM_ID, DELETE_FLAG, CREATE_TIME, CREATE_BY, NOTE_MSG
+        ) VALUES (
+            #{id}, #{roleId}, #{permId}, 0, SYSDATE, #{createBy}, #{noteMsg}
+        )
+    </insert>
+
+    <update id="rolePerm.delete">
+        UPDATE DB_VMSADM.S_ROLE_PERMISSION SET DELETE_FLAG = 1,
+            MODIFY_TIME = SYSDATE, MODIFY_BY = #{modifyBy}
+        WHERE ID_NO = #{id} AND DELETE_FLAG = 0
+    </update>
+
+    <!-- ========== 角色数据权限 s_data_permission ========== -->
+    <sql id="DataPerm_Columns">
+        ID_NO, ROLE_ID, DATA_TYPE, DATA_ID, DELETE_FLAG, CREATE_BY, MODIFY_BY, NOTE_MSG,
+        TO_CHAR(CREATE_TIME, 'YYYY-MM-DD HH24:MI:SS') AS CREATE_TIME,
+        TO_CHAR(MODIFY_TIME, 'YYYY-MM-DD HH24:MI:SS') AS MODIFY_TIME
+    </sql>
+
+    <select id="dataPerm.getById">
+        SELECT <include refid="DataPerm_Columns"/>
+        FROM DB_VMSADM.S_DATA_PERMISSION WHERE ID_NO = #{id} AND DELETE_FLAG = 0
+    </select>
+
+    <select id="dataPerm.list">
+        SELECT <include refid="DataPerm_Columns"/>
+        FROM DB_VMSADM.S_DATA_PERMISSION
+        WHERE DELETE_FLAG = 0 AND ROLE_ID = #{roleId}
+        ORDER BY DATA_TYPE, DATA_ID
+    </select>
+
+    <insert id="dataPerm.insert">
+        INSERT INTO DB_VMSADM.S_DATA_PERMISSION (
+            ID_NO, ROLE_ID, DATA_TYPE, DATA_ID, DELETE_FLAG, CREATE_TIME, CREATE_BY, NOTE_MSG
+        ) VALUES (
+            #{id}, #{roleId}, #{dataType}, #{dataId}, 0, SYSDATE, #{createBy}, #{noteMsg}
+        )
+    </insert>
+
+    <update id="dataPerm.delete">
+        UPDATE DB_VMSADM.S_DATA_PERMISSION SET DELETE_FLAG = 1,
+            MODIFY_TIME = SYSDATE, MODIFY_BY = #{modifyBy}
+        WHERE ID_NO = #{id} AND DELETE_FLAG = 0
+    </update>
+
+    <!-- ========== 用户-角色 s_user_role ========== -->
+    <sql id="UserRole_Columns">
+        ID_NO, USER_CODE, ROLE_ID, DELETE_FLAG, CREATE_BY, MODIFY_BY, NOTE_MSG,
+        TO_CHAR(CREATE_TIME, 'YYYY-MM-DD HH24:MI:SS') AS CREATE_TIME,
+        TO_CHAR(MODIFY_TIME, 'YYYY-MM-DD HH24:MI:SS') AS MODIFY_TIME
+    </sql>
+
+    <select id="userRole.getById">
+        SELECT <include refid="UserRole_Columns"/>
+        FROM DB_VMSADM.S_USER_ROLE WHERE ID_NO = #{id} AND DELETE_FLAG = 0
+    </select>
+
+    <select id="userRole.list">
+        SELECT <include refid="UserRole_Columns"/>
+        FROM DB_VMSADM.S_USER_ROLE
+        WHERE DELETE_FLAG = 0 AND USER_CODE = #{userCode}
+        ORDER BY ROLE_ID
+    </select>
+
+    <insert id="userRole.insert">
+        INSERT INTO DB_VMSADM.S_USER_ROLE (
+            ID_NO, USER_CODE, ROLE_ID, DELETE_FLAG, CREATE_TIME, CREATE_BY, NOTE_MSG
+        ) VALUES (
+            #{id}, #{userCode}, #{roleId}, 0, SYSDATE, #{createBy}, #{noteMsg}
+        )
+    </insert>
+
+    <update id="userRole.delete">
+        UPDATE DB_VMSADM.S_USER_ROLE SET DELETE_FLAG = 1,
+            MODIFY_TIME = SYSDATE, MODIFY_BY = #{modifyBy}
+        WHERE ID_NO = #{id} AND DELETE_FLAG = 0
+    </update>
+
+    <!-- ========== 用户数据权限 s_user_data_permission ========== -->
+    <sql id="UserDataPerm_Columns">
+        ID_NO, USER_CODE, DATA_TYPE, DATA_ID, DELETE_FLAG, CREATE_BY, MODIFY_BY, NOTE_MSG,
+        TO_CHAR(CREATE_TIME, 'YYYY-MM-DD HH24:MI:SS') AS CREATE_TIME,
+        TO_CHAR(MODIFY_TIME, 'YYYY-MM-DD HH24:MI:SS') AS MODIFY_TIME
+    </sql>
+
+    <select id="userDataPerm.getById">
+        SELECT <include refid="UserDataPerm_Columns"/>
+        FROM DB_VMSADM.S_USER_DATA_PERMISSION WHERE ID_NO = #{id} AND DELETE_FLAG = 0
+    </select>
+
+    <select id="userDataPerm.list">
+        SELECT <include refid="UserDataPerm_Columns"/>
+        FROM DB_VMSADM.S_USER_DATA_PERMISSION
+        WHERE DELETE_FLAG = 0 AND USER_CODE = #{userCode}
+        ORDER BY DATA_TYPE, DATA_ID
+    </select>
+
+    <insert id="userDataPerm.insert">
+        INSERT INTO DB_VMSADM.S_USER_DATA_PERMISSION (
+            ID_NO, USER_CODE, DATA_TYPE, DATA_ID, DELETE_FLAG, CREATE_TIME, CREATE_BY, NOTE_MSG
+        ) VALUES (
+            #{id}, #{userCode}, #{dataType}, #{dataId}, 0, SYSDATE, #{createBy}, #{noteMsg}
+        )
+    </insert>
+
+    <update id="userDataPerm.delete">
+        UPDATE DB_VMSADM.S_USER_DATA_PERMISSION SET DELETE_FLAG = 1,
+            MODIFY_TIME = SYSDATE, MODIFY_BY = #{modifyBy}
+        WHERE ID_NO = #{id} AND DELETE_FLAG = 0
+    </update>
+
+    <!--
+        用户数据权限聚合：直接授予用户的（SOURCE=USER）并集角色继承的（SOURCE=ROLE）。
+        UNION 自动去重；DATA_TYPE+DATA_ID+SOURCE 相同的行只保留一条。
+    -->
+    <select id="userDataPerm.byUser">
+        SELECT DATA_TYPE, DATA_ID, SOURCE FROM (
+            SELECT DATA_TYPE, DATA_ID, 'USER' AS SOURCE
+            FROM DB_VMSADM.S_USER_DATA_PERMISSION
+            WHERE DELETE_FLAG = 0 AND USER_CODE = #{userCode}
+            UNION
+            SELECT dp.DATA_TYPE, dp.DATA_ID, 'ROLE' AS SOURCE
+            FROM DB_VMSADM.S_DATA_PERMISSION dp
+            WHERE dp.DELETE_FLAG = 0 AND dp.ROLE_ID IN (
+                SELECT ur.ROLE_ID FROM DB_VMSADM.S_USER_ROLE ur
+                WHERE ur.DELETE_FLAG = 0 AND ur.USER_CODE = #{userCode}
+            )
+        )
+        ORDER BY DATA_TYPE, DATA_ID
+    </select>
+
+</mapper>

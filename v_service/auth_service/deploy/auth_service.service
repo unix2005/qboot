@@ -1,0 +1,23 @@
+[Unit]
+Description=qboot auth-service (RBAC: role/permission/data-permission API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=qiao
+Group=qiao
+WorkingDirectory=/home/qiao/work/qboot/v_service/auth_service
+# 密码/密钥由 systemd Credentials / secret manager 提供，不写进仓库。
+EnvironmentFile=/home/qiao/work/qboot/v_service/auth_service/conf/auth_service.env
+Environment=LD_LIBRARY_PATH=/opt/oracle/instantclient_21_11
+ExecStart=/home/qiao/work/qboot/v_service/auth_service/build/auth_service /home/qiao/work/qboot/v_service/auth_service/conf/auth_service.ini
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

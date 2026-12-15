@@ -10,6 +10,9 @@ target_link_libraries(test_conf PRIVATE q_conf q_core)
 add_executable(test_crypto test_crypto.c)
 target_link_libraries(test_crypto PRIVATE q_crypto)
 
+add_executable(test_uuid test_uuid.c)
+target_link_libraries(test_uuid PRIVATE q_uuid)
+
 if(TARGET q_reg AND TARGET q_http)
     add_executable(test_reg test_reg.c)
     target_link_libraries(test_reg PRIVATE q_reg q_httpc q_http q_core q_log)
