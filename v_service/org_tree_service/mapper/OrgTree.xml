@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="orgTree">
+
+    <!--
+        组织机构树：只取三列，字段与服务端 org_node_t 一一对应。
+        ORG_ID / PARENT_ORG_ID 为 NUMBER(18)，jansson 侧按 int64 读取。
+        DELETE_FLAG = 0 过滤软删除记录；按 parent,id 排序便于稳定组装。
+    -->
+    <sql id="Tree_Columns">
+        ORG_ID,
+        ORG_SHORT_NAME,
+        PARENT_ORG_ID
+    </sql>
+
+    <select id="all">
+        SELECT
+        <include refid="Tree_Columns"/>
+        FROM DB_VMSADM.S_ORG_INFO
+        WHERE DELETE_FLAG = 0
+        ORDER BY PARENT_ORG_ID, ORG_ID
+    </select>
+
+    <select id="byId">
+        SELECT
+        <include refid="Tree_Columns"/>
+        FROM DB_VMSADM.S_ORG_INFO
+        WHERE ORG_ID = #{id}
+        AND DELETE_FLAG = 0
+    </select>
+
+</mapper>

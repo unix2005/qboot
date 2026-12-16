@@ -1,0 +1,23 @@
+[Unit]
+Description=qboot org-tree-service (read-only organization tree API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=qiao
+Group=qiao
+WorkingDirectory=/home/qiao/work/qboot/v_service/org_tree_service
+# 密码/密钥由 systemd Credentials / secret manager 提供，不写进仓库。
+EnvironmentFile=/home/qiao/work/qboot/v_service/org_tree_service/conf/org_tree_service.env
+Environment=LD_LIBRARY_PATH=/opt/oracle/instantclient_21_11
+ExecStart=/home/qiao/work/qboot/v_service/org_tree_service/build/org_tree_service /home/qiao/work/qboot/v_service/org_tree_service/conf/org_tree_service.ini
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
