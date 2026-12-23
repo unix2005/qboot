@@ -46,7 +46,7 @@ endif()
 
 include(GNUInstallDirs)
 install(TARGETS org_tree_service RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(DIRECTORY conf/ DESTINATION ${CMAKE_INSTALL_DATADIR}/org-tree-service/conf)
-install(DIRECTORY mapper/ DESTINATION ${CMAKE_INSTALL_DATADIR}/org-tree-service/mapper)
-install(DIRECTORY scripts/ DESTINATION ${CMAKE_INSTALL_DATADIR}/org-tree-service/scripts
+install(DIRECTORY conf/ DESTINATION ${CMAKE_INSTALL_DATADIR}/org_tree_service/conf)
+install(DIRECTORY mapper/ DESTINATION ${CMAKE_INSTALL_DATADIR}/org_tree_service/mapper)
+install(DIRECTORY scripts/ DESTINATION ${CMAKE_INSTALL_DATADIR}/org_tree_service/scripts
         FILES_MATCHING PATTERN "*.sh")

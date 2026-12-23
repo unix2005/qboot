@@ -5,6 +5,7 @@ add_library(q_core STATIC
     src/time.c
     src/threadpool.c
     src/types.c
+    src/daemon.c
 )
 
 target_include_directories(q_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

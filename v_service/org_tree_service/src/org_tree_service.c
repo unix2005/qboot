@@ -22,6 +22,7 @@
 #include <q_mapper.h>
 #include <q_reg.h>
 #include <q_crypto.h>
+#include <q_core_daemon.h>
 
 #include <jansson.h>
 
@@ -716,7 +717,10 @@ int main(int argc, char **argv)
     cf = q_conf_load(cfgpath);
     if (cf == NULL) { fprintf(stderr, "cannot load config: %s\n", cfgpath); return 1; }
 
-    name = q_conf_get(cf, "server", "name", "org-tree-service");
+    if (daemon_background() != 0)
+        return 1;
+
+    name = q_conf_get(cf, "server", "name", "org_tree_service");
     port = q_conf_get_int(cf, "server", "port", 8088);
     io_threads = q_conf_get_int(cf, "server", "io_threads", 4);
 
@@ -769,7 +773,7 @@ int main(int argc, char **argv)
     if (q_conf_get_bool(cf, "consul", "enable", 0))
     {
         const char *const tags[] = { "v1", "org" };
-        const char *reg_service = q_conf_get(cf, "consul", "service", "org-tree-service");
+        const char *reg_service = q_conf_get(cf, "consul", "service", "org_tree_service");
         q_reg_cfg_t rcfg = {
             .consul_addr = q_conf_get(cf, "consul", "addr", "127.0.0.1:8500"),
             .service = reg_service,

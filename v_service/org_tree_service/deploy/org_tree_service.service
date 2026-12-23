@@ -1,5 +1,5 @@
 [Unit]
-Description=qboot org-tree-service (read-only organization tree API)
+Description=qboot org_tree_service (read-only organization tree API)
 After=network-online.target
 Wants=network-online.target
 

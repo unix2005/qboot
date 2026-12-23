@@ -25,6 +25,7 @@
 #include <q_mapper.h>
 #include <q_reg.h>
 #include <q_crypto.h>
+#include <q_core_daemon.h>
 
 #include <jansson.h>
 
@@ -986,6 +987,8 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (daemon_background() != 0)
+        return 1;
     name = q_conf_get(cf, "server", "name", "org-service");
     port = q_conf_get_int(cf, "server", "port", 8086);
     io_threads = q_conf_get_int(cf, "server", "io_threads", 4);

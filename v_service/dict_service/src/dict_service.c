@@ -117,6 +117,7 @@
 #include <q_log.h>
 #include <q_mapper.h>
 #include <q_reg.h>
+#include <q_core_daemon.h>
 
 /* jansson 负责解析 JSON 请求体、构造 JSON 响应体。 */
 #include <jansson.h>
@@ -1904,6 +1905,9 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (daemon_background() != 0)
+        return 1;
+
     /* step 2：读取 server 段。环境变量 Q_SERVER_NAME / Q_SERVER_PORT 等会覆盖 ini。 */
     name = q_conf_get(cf, "server", "name", "dict-service");
     port = q_conf_get_int(cf, "server", "port", 8085);
@@ -1999,7 +2003,6 @@ int main(int argc, char **argv)
             .port        = port,
             .tags        = tags,
             .ntags       = 2,
-            .service     = q_conf_get(cf, "consul", "service", "dict-service"),
             .ttl_secs    = q_conf_get_int(cf, "consul", "ttl", 10)
         };
 
