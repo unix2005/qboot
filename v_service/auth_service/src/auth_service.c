@@ -1172,6 +1172,9 @@ int main(int argc, char **argv)
 
     cf = q_conf_load(cfgpath);
     if (cf == NULL) { fprintf(stderr, "cannot load config: %s\n", cfgpath); return 1; }
+    
+    if (daemon_background() != 0)
+        return 1;
 
     name = q_conf_get(cf, "server", "name", "auth-service");
     port = q_conf_get_int(cf, "server", "port", 8087);
