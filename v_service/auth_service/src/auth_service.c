@@ -1173,6 +1173,9 @@ int main(int argc, char **argv)
     cf = q_conf_load(cfgpath);
     if (cf == NULL) { fprintf(stderr, "cannot load config: %s\n", cfgpath); return 1; }
     
+    /*  
+    ** 后台启动
+    */
     if (daemon_background() != 0)
         return 1;
 
