@@ -1,0 +1,119 @@
+/* ============================================================
+   Liquid Glass Web — 常用控件扩展样式
+   依赖 glass-tokens.css + glass-core.css。
+   说明见 references/control-patterns.md
+   ============================================================ */
+
+/* ---------- Button ---------- */
+.lg-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: var(--lg-btn-md, 44px); padding: 0 20px;
+  border-radius: var(--lg-radius-capsule, 999px);
+  font: inherit; font-weight: 600; cursor: pointer;
+}
+.lg-btn--sm { min-height: var(--lg-btn-sm, 36px); padding: 0 14px; }
+.lg-btn--lg { min-height: var(--lg-btn-lg, 52px); padding: 0 26px; }
+.lg-btn--icon { width: var(--lg-btn-md, 44px); padding: 0; border-radius: 50%; }
+.lg-btn:focus-visible { outline: 2px solid var(--lg-focus, #0a84ff); outline-offset: 2px; }
+.lg-btn:disabled { opacity: .45; cursor: not-allowed; }
+
+/* ---------- Switch ---------- */
+.lg-switch {
+  position: relative; width: 52px; height: 32px; padding: 0;
+  border-radius: var(--lg-radius-capsule, 999px); cursor: pointer;
+  background: rgba(120,120,128,.35);
+}
+.lg-switch[aria-checked="true"] { background: color-mix(in srgb, var(--lg-accent) 70%, transparent); }
+.lg-switch__knob {
+  position: absolute; top: 2px; left: 2px; width: 28px; height: 28px;
+  border-radius: 50%; background: #fff;
+  box-shadow: 0 2px 6px rgba(0,0,0,.3), inset 0 1px 1px rgba(255,255,255,.9);
+  transition: transform var(--lg-duration, 220ms) var(--lg-ease-spring, cubic-bezier(.2,.9,.25,1.2));
+}
+.lg-switch[aria-checked="true"] .lg-switch__knob { transform: translateX(20px); }
+.lg-switch:active .lg-switch__knob { width: 32px; } /* 拖拽拉伸 */
+.lg-switch:focus-visible { outline: 2px solid var(--lg-focus, #0a84ff); outline-offset: 2px; }
+
+/* ---------- Slider ---------- */
+.lg-slider { width: 100%; height: 28px; background: transparent; border: 0; }
+.lg-slider::-webkit-slider-runnable-track {
+  height: 6px; border-radius: 999px; background: rgba(120,120,128,.4);
+}
+.lg-slider::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 24px; height: 24px; margin-top: -9px; border-radius: 50%;
+  background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.35), inset 0 1px 1px #fff;
+  transition: transform 160ms var(--lg-ease-spring, cubic-bezier(.2,.9,.25,1.2));
+}
+.lg-slider:active::-webkit-slider-thumb { transform: scale(1.25); }
+.lg-slider::-moz-range-track { height: 6px; border-radius: 999px; background: rgba(120,120,128,.4); }
+.lg-slider::-moz-range-thumb { width: 24px; height: 24px; border: 0; border-radius: 50%; background: #fff; }
+
+/* ---------- Segmented Control ---------- */
+.lg-segmented { display: inline-flex; padding: 3px; gap: 2px; border-radius: var(--lg-radius-capsule, 999px); }
+.lg-segmented button {
+  flex: 1; min-height: 34px; padding: 0 14px; border: 0; border-radius: 999px;
+  background: transparent; color: inherit; font: inherit; font-weight: 600; cursor: pointer;
+}
+.lg-segmented button[aria-selected="true"] {
+  background: rgba(255,255,255,.9); color: #111;
+  box-shadow: 0 1px 4px rgba(0,0,0,.2);
+}
+
+/* ---------- Tab Bar ---------- */
+.lg-tabbar {
+  position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+  display: flex; gap: 4px; padding: 8px; z-index: 20;
+  border-radius: var(--lg-radius-capsule, 999px);
+  transition: transform var(--lg-duration, 220ms) var(--lg-ease-out, cubic-bezier(.22,1,.36,1)), opacity 220ms;
+}
+.lg-tabbar a {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  min-width: 60px; padding: 6px 10px; border-radius: 999px;
+  color: inherit; text-decoration: none; font-size: 11px;
+}
+.lg-tabbar a[aria-current="page"] { background: rgba(255,255,255,.9); color: #111; }
+.lg-tabbar[data-minimized="true"] { transform: translate(-50%, calc(100% + 24px)); opacity: 0; }
+
+/* ---------- Toolbar / Nav Bar ---------- */
+.lg-toolbar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; border-radius: var(--lg-radius-capsule, 999px);
+}
+.lg-toolbar__group { display: flex; gap: 6px; padding: 0 8px; border-right: 1px solid rgba(255,255,255,.2); }
+.lg-toolbar__group:last-child { border-right: 0; }
+.lg-toolbar__primary { margin-left: auto; color: var(--lg-accent); font-weight: 600; }
+
+/* ---------- Search ---------- */
+.lg-search { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: var(--lg-radius-capsule, 999px); }
+.lg-search input { flex: 1; border: 0; background: transparent; color: inherit; font: inherit; outline: none; }
+.lg-search input::placeholder { color: rgba(255,255,255,.6); }
+
+/* ---------- Menu / Popover ---------- */
+.lg-menu { min-width: 200px; padding: 6px; border-radius: 18px; }
+.lg-menu[popover] { margin: 0; border: 0; }
+.lg-menu button {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 9px 12px; border: 0; border-radius: 10px; background: transparent;
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.lg-menu button:hover { background: rgba(255,255,255,.16); }
+
+/* ---------- Sheet / Dialog ---------- */
+.lg-sheet {
+  position: fixed; left: 50%; bottom: 0; transform: translateX(-50%);
+  width: min(640px, 100%); padding: 20px; border-radius: 28px 28px 0 0;
+  transition: transform 260ms var(--lg-ease-out, cubic-bezier(.22,1,.36,1));
+}
+.lg-sheet::backdrop { background: rgba(0,0,0,.4); }
+.lg-sheet[data-detent="medium"] { height: 50vh; }
+.lg-sheet[data-detent="large"] { height: 92vh; }
+dialog.lg-dialog { max-width: 420px; border: 0; border-radius: 24px; padding: 24px; }
+dialog.lg-dialog::backdrop { background: rgba(0,0,0,.45); }
+
+/* ---------- Card ---------- */
+.lg-card { padding: 20px; border-radius: var(--lg-radius-concentric); }
+.lg-card__inner { /* inset glass：卡片内的玻璃元素，避免玻璃叠玻璃 */
+  background: rgba(255,255,255,.06); border-radius: calc(var(--lg-radius-concentric) - 8px);
+  border: 1px solid rgba(255,255,255,.1);
+}

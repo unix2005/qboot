@@ -1,0 +1,101 @@
+/* ============================================================
+   Liquid Glass Web — Tier 1 跨浏览器核心层
+   依赖 glass-tokens.css。完整说明见 references/css-foundation.md
+   ============================================================ */
+
+.glass {
+  position: relative;
+  isolation: isolate;
+  border-radius: var(--lg-radius, 24px);
+  color: var(--lg-text, #fff);
+  background: var(--lg-tint, rgba(255,255,255,.10));
+  -webkit-backdrop-filter: blur(var(--lg-blur, 8px)) saturate(var(--lg-saturate, 180%)) brightness(1.05);
+          backdrop-filter: blur(var(--lg-blur, 8px)) saturate(var(--lg-saturate, 180%)) brightness(1.05);
+  border: 1px solid var(--lg-border, rgba(255,255,255,.18));
+  box-shadow:
+    var(--lg-shadow, 0 8px 32px rgba(0,0,0,.25)),
+    inset 0 1px 1px var(--lg-rim-top, rgba(255,255,255,.55)),
+    inset 0 -1px 1px var(--lg-rim-bottom, rgba(255,255,255,.30)),
+    inset 1px 0 1px var(--lg-rim-side, rgba(255,255,255,.20)),
+    inset -1px 0 1px var(--lg-rim-side, rgba(255,255,255,.20));
+}
+
+/* 顶部弧形高光（捕捉上缘光） */
+.glass::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit;
+  pointer-events: none; z-index: 1; mix-blend-mode: screen;
+  background: radial-gradient(ellipse 110% 65% at 50% -15%, rgba(255,255,255,.55), transparent 70%);
+}
+
+/* 斜向光泽 + 内唇线 */
+.glass::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit;
+  pointer-events: none; z-index: 1; mix-blend-mode: screen;
+  background: linear-gradient(135deg, var(--lg-sheen, rgba(255,255,255,.45)) 0%, rgba(255,255,255,.08) 28%, transparent 58%);
+  box-shadow: inset 0 0 0 .5px rgba(255,255,255,.53), inset 0 1px 0 rgba(255,255,255,.8);
+}
+
+.glass > * { position: relative; z-index: 2; }
+
+/* 形状变体 */
+.glass--capsule { border-radius: var(--lg-radius-capsule, 999px); }
+.glass--concentric { border-radius: var(--lg-radius-concentric); }
+.glass--card { border-radius: calc(var(--lg-radius, 24px) + 4px); }
+
+/* 材质变体：Regular 默认；Clear 用于富媒体 */
+.glass--clear {
+  --lg-tint: rgba(255,255,255,.04);
+  -webkit-backdrop-filter: blur(2px) saturate(140%);
+          backdrop-filter: blur(2px) saturate(140%);
+}
+.glass--clear::before { background: rgba(0,0,0,.35); } /* 调暗层，可按场景移除 */
+
+/* 着色：模拟有色玻璃，非纯色 */
+.glass--tinted {
+  background: color-mix(in srgb, var(--lg-accent) 14%, transparent);
+  color: var(--lg-accent);
+}
+
+/* 主操作：实色填充 */
+.glass--filled {
+  background: var(--lg-accent);
+  color: var(--lg-accent-contrast, #fff);
+}
+
+/* 光泽扫光动效（不动画 filter） */
+@keyframes lg-sheen-sweep { from { transform: translateX(-120%); } to { transform: translateX(120%); } }
+.glass--shimmer::after {
+  background: linear-gradient(115deg, transparent 40%, rgba(255,255,255,.18) 50%, transparent 60%);
+  animation: lg-sheen-sweep 1.8s ease-in-out infinite;
+}
+
+/* 交互反馈：膨胀 + 回弹（transform，不重算滤镜） */
+.glass--interactive { transition: transform var(--lg-duration, 220ms) var(--lg-ease-spring, cubic-bezier(.2,.9,.25,1.2)); }
+.glass--interactive:hover { transform: translateY(-1px); }
+.glass--interactive:active { transform: scale(.96); }
+
+/* 滚动边缘：soft 淡出（替代硬分割线） */
+.lg-scroll-edge {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
+          mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
+}
+
+/* ============ 无障碍降级 ============ */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass { background: rgba(255,255,255,.78); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .glass { background: var(--lg-solid, #fff); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .glass::before, .glass::after { display: none; }
+}
+@media (prefers-contrast: more) {
+  .glass { border-color: #000; background: #fff; color: #000; box-shadow: none; }
+  .glass::before, .glass::after { display: none; }
+}
+@media (forced-colors: active) {
+  .glass { forced-color-adjust: auto; border: 1px solid CanvasText; background: Canvas; color: CanvasText; box-shadow: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .glass--shimmer::after { animation: none; }
+  .glass--interactive { transition-duration: .001ms; }
+}

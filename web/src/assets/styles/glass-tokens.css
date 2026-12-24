@@ -1,0 +1,55 @@
+/* ============================================================
+   Liquid Glass Web — Design Tokens
+   复制本文件到项目，按主题覆盖变量。参考 references/design-language.md
+   ============================================================ */
+:root {
+  /* 形状：fixed / capsule / concentric */
+  --lg-radius: 24px;              /* 常规面板 fixed 圆角 */
+  --lg-radius-capsule: 999px;     /* 按钮/开关/滑块/栏 */
+  --lg-pad: 8px;                  /* concentric 内边距 */
+  --lg-radius-concentric: calc(var(--lg-radius) - var(--lg-pad));
+
+  /* 尺寸 */
+  --lg-btn-sm: 36px;
+  --lg-btn-md: 44px;
+  --lg-btn-lg: 52px;
+  --lg-bezel: 20px;               /* 折射带宽度（位移图用） */
+  --lg-blur: 8px;
+  --lg-saturate: 180%;
+
+  /* 光照：染色、边框、阴影 */
+  --lg-tint: rgba(255,255,255,.10);
+  --lg-tint-strong: rgba(255,255,255,.16);
+  --lg-border: rgba(255,255,255,.18);
+  --lg-rim-top: rgba(255,255,255,.55);
+  --lg-rim-bottom: rgba(255,255,255,.30);
+  --lg-rim-side: rgba(255,255,255,.20);
+  --lg-shadow: 0 8px 32px rgba(0,0,0,.25);
+  --lg-sheen: rgba(255,255,255,.45);
+
+  /* 主题色 */
+  --lg-accent: #0a84ff;
+  --lg-accent-contrast: #ffffff;
+  --lg-text: #ffffff;
+  --lg-solid: #f5f5f7;            /* reduced-transparency 回退色 */
+  --lg-focus: #0a84ff;
+
+  /* 动效 */
+  --lg-ease-spring: cubic-bezier(.2, .9, .25, 1.2);
+  --lg-ease-out: cubic-bezier(.22, 1, .36, 1);
+  --lg-duration: 220ms;
+}
+
+/* 深色主题（按 data-theme 或系统偏好切换） */
+[data-theme="dark"] {
+  --lg-tint: rgba(255,255,255,.07);
+  --lg-tint-strong: rgba(255,255,255,.12);
+  --lg-text: #ffffff;
+  --lg-solid: #1c1c1e;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --lg-tint: rgba(255,255,255,.07);
+    --lg-solid: #1c1c1e;
+  }
+}

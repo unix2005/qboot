@@ -1,0 +1,80 @@
+/* 企业应用基础层：丰富多色相背景是 Liquid Glass 生效的前提 */
+:root {
+  color-scheme: dark;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Microsoft YaHei', sans-serif;
+  --app-bg: #0b1020;
+  --app-text: #f5f7ff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  min-height: 100%;
+  width: 100%;
+}
+
+body {
+  color: var(--app-text);
+  background-color: var(--app-bg);
+  background-image:
+    radial-gradient(ellipse 60% 50% at 12% 18%, rgba(10, 132, 255, 0.42), transparent 70%),
+    radial-gradient(ellipse 50% 45% at 88% 12%, rgba(175, 82, 222, 0.34), transparent 70%),
+    radial-gradient(ellipse 55% 50% at 72% 88%, rgba(48, 209, 88, 0.22), transparent 72%),
+    radial-gradient(ellipse 45% 40% at 22% 85%, rgba(255, 149, 0, 0.2), transparent 72%);
+  background-attachment: fixed;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button {
+  font: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--lg-focus, #0a84ff);
+  outline-offset: 2px;
+}
+
+/* 内容层白底卡片：按 skill 规范，表格/长文/表单主体不使用玻璃 */
+.content-surface {
+  border-radius: 14px;
+  background: rgba(15, 20, 36, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--app-text);
+}
+
+.app-shell {
+  display: grid;
+  grid-template-columns: 232px 1fr;
+  gap: 16px;
+  min-height: 100vh;
+  padding: 16px;
+}
+
+.app-main {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.app-content {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (max-width: 900px) {
+  .app-shell {
+    grid-template-columns: 1fr;
+    padding: 10px;
+  }
+}
